@@ -227,9 +227,18 @@ const key = (E, target, k, extra = {}) => { const e = E.dom.event('keydown', { k
     // 倍速：currentTime 两次更新之间按倍速往前推
     A.video.playbackRate = 2; A.video.paused = false;
     c.engine.t = 41;
+    // 记下每一帧的真实时刻和画面时刻，比两者的快慢——不按「等 60 毫秒该走到哪」断言，慢机器上会误红（1220 CI）
+    const frames = [], frame = c.engine.frame;
+    c.engine.frame = function (t) { frames.push([performance.now(), t]); return frame.call(this, t); };
     A.video.dispatchEvent({ type: 'play' });
-    await tick(60);
-    assert.ok(c.engine.t > 41.05 && c.engine.t <= 41.25 + 1e-9, `倍速 2 时画面时间按 2 倍推（最多推 0.25 秒）：${c.engine.t}`);
+    for (let i = 0; i < 100 && c.engine.t < 41.25 - 1e-9; i++) await tick(20);
+    c.engine.frame = frame;
+    assert.ok(Math.abs(c.engine.t - 41.25) < 1e-6, `最多推 0.25 秒：${c.engine.t}`);
+    const moving = frames.filter(([, t]) => t < 41.25 - 1e-9);
+    if (moving.length >= 2) {   // 慢到一帧就推满时量不出快慢
+      const [r0, t0] = moving[0], [r1, t1] = moving.at(-1), speed = (t1 - t0) / ((r1 - r0) / 1000);
+      assert.ok(speed > 1.5 && speed < 2.5, `倍速 2 时画面时间按 2 倍推：${speed}`);
+    }
     A.video.paused = true; A.video.dispatchEvent({ type: 'pause' });
     const frozen = c.engine.t; await tick(50);
     assert.equal(c.engine.t, frozen, '暂停就停');
