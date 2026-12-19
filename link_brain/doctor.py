@@ -1,0 +1,203 @@
+"""Read-only capability checks, shared by CLI and Obsidian.
+
+P0 1024：模块顶部只导标准库和不带第三方依赖的本包模块（accounts 要 httpx，用到才导）——缺依赖时 doctor 自己得能跑，
+并如实列出当前解释器和缺了什么。
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import platform
+import sys
+from pathlib import Path
+
+from . import ai_config, deps, extras, storage
+
+# 关键依赖：(pip 名, 模块名, 用途, 当场导入?, 属于哪个 extra——'' 是核心)。1102 起清单从包元数据推（extras.py 是唯一来源，
+# 和 pyproject 一致），核心 + 每个功能包都列。轻的真导一次（装坏了也看得出）；重的（OCR 模型 / numpy）只看装没装，不为体检加载几秒。
+LOAD_NOW = frozenset({'jieba', 'pypinyin', 'httpx', 'pyyaml', 'pillow'})
+KEY_DEPS = tuple((name, extras.import_name(name), extras.purpose(name), extras.norm(name) in LOAD_NOW, extra)
+                 for extra in ('', *extras.EXTRAS) for name in extras.dist_names(extra))
+
+
+def read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text('utf-8'))
+    except (OSError, ValueError):
+        return default
+
+
+# 插件目录里必须有的文件。1102 起整个插件由 esbuild 打成一个 main.js（tools/build_plugin.cjs）：界面模块、page-host.js、note.css 都在里面，
+# 和 BRAT / Release 装出来的一样只有这三个文件
+PLUGIN_FILES = ('main.js', 'manifest.json', 'styles.css')
+
+
+def _importable(module: str, load: bool) -> bool:
+    if load:
+        try:
+            deps.require(module)
+            return True
+        except deps.MissingDependency:
+            return False
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def python_checks() -> dict:
+    """当前解释器 + 关键依赖能不能导入；scheduled = 计划任务注册时会写的解释器（deps.python_exe）。"""
+    rows = [dict(name=name, module=module, purpose=purpose, extra=extra, ok=_importable(module, load))
+            for name, module, purpose, load, extra in KEY_DEPS]
+    scheduled_error = ''
+    try:
+        scheduled = deps.python_exe()
+    except OSError as exc:  # PythonNotFound：设置里的 Python 路径找不到，照实说
+        scheduled, scheduled_error = '', str(exc)
+    # missing = 核心缺的（Python 那一行判红）；功能包（extras）没装是可选，单列，用到那一步才提示
+    return {'executable': sys.executable, 'version': platform.python_version(), 'scheduled': scheduled,
+            'scheduled_error': scheduled_error, 'deps': rows,
+            'missing': [r['name'] for r in rows if not r['ok'] and not r['extra']],
+            'missing_extras': sorted({r['extra'] for r in rows if not r['ok'] and r['extra']})}
+
+
+def _python_row(row, info: dict) -> dict:
+    missing = info['missing']
+    optional = info.get('missing_extras') or []
+    message = f"{info['executable']}（Python {info['version']}）" + (f"；缺 {'、'.join(missing)}" if missing else '；依赖齐')
+    if optional:
+        lacking = {e: [d['name'] for d in info['deps'] if d.get('extra') == e and not d['ok']] for e in optional}
+        message += '；没装的功能包：' + '、'.join(
+            f"{e}（{extras.EXTRA_PURPOSES.get(e, e)}，缺 {' '.join(lacking[e])}）" for e in optional)
+    step = (f"请用项目 .venv 启动（设置 → 开发者 → Python 路径），或 {extras.install_hint()}" if missing else '')
+    if optional and not step:
+        step = '要用这些功能再装：' + '；'.join(extras.install_hint(e) for e in optional)
+    detail = f"计划任务会用：{info['scheduled']}" if info.get('scheduled') else (info.get('scheduled_error') or '')
+    bad = bool(missing or info.get('scheduled_error'))
+    if info.get('scheduled_error') and not step:
+        step = '设置 → 开发者 → Python 路径改对，或清空改用程序目录的 .venv'
+    return row('python', 'Python 与依赖', 'error' if bad else 'ready', message, step, detail)
+
+
+def _plain_row(key: str, label: str, state: str, message: str, next_step: str = '', detail: str = '',
+               optional=False, action: str = '', account: str = '') -> dict:
+    """accounts.row 的同形兜底：accounts 导不进来（缺 httpx）时用。"""
+    return dict(id=key, label=label, state=state, message=message, next_step=next_step, detail=detail,
+                optional=optional, action=action, account=account)
+
+
+def diagnose(*, obsidian_dir: str | None = None, only=None) -> dict:
+    try:
+        from . import accounts
+        row = accounts.row
+    except ImportError:
+        accounts, row = None, _plain_row
+    info = python_checks()
+    rows = [_python_row(row, info)]
+    vault = storage.vault_root()
+    parent = vault
+    while not parent.exists() and parent.parent != parent:
+        parent = parent.parent
+    ready = sys.version_info >= (3, 11) and os.access(parent, os.W_OK)
+    rows.append(row('archive', '基础归档', 'ready' if ready else 'error',
+                             '可用（本地存储）' if ready else '环境不可用',
+                             '' if ready else '安装 Python 3.11+，并选择可写的归档文件夹。'))
+    obs = Path(obsidian_dir) if obsidian_dir else vault / '.obsidian'
+    enabled = read_json(obs / 'community-plugins.json', [])
+    plugins = obs / 'plugins'
+    installed = all((plugins / 'link-brain-actions' / name).is_file()
+                    for name in PLUGIN_FILES)
+    plugin_ready = installed and 'link-brain-actions' in enabled
+    rows.append(row('obsidian', 'Obsidian 插件', 'ready' if plugin_ready else 'missing',
+                             '已安装并启用' if plugin_ready else ('尚未启用' if installed else '未安装'),
+                             '' if plugin_ready else '按 README 复制插件，然后在 Obsidian 社区插件中启用。', optional=True))
+    # 1102：不再检查 Dataview——目录页等是 ```lb-page 块，由上面这个插件自己显示（page-host.js）
+    # 1025 第二波 PR④：RAW 目录健康——老代码崩在下载中留下的半截 vNNNN（没 manifest.json，不算版本、不动）、
+    # 过期暂存目录（下次同一篇入库时自动清）。只报数，不改文件。
+    try:
+        health = storage.raw_health() if vault.exists() and (not only or only == 'local') else {}
+    except OSError:
+        health = {}
+    half, stale = health.get('objects_with_incomplete_versions', 0), health.get('stale_staging_dirs', 0)
+    rows.append(row('raw', 'RAW 版本', 'ready' if not (half or stale) else 'notice',
+                             '版本目录完整' if not (half or stale) else
+                             f'{half} 篇有写一半的旧版本目录，{stale} 个过期暂存目录',
+                             '' if not (half or stale) else '不影响使用：半截目录不算版本，重新抓一次那篇就有完整版本；过期暂存目录在下次给同一篇写版本时自动清。',
+                             optional=True))
+    # 1218 对账（只读）：盘上的对象 ↔ 索引 ↔ 删除屏蔽。索引里有、正文没了（文件意外丢了）以前没人发现
+    rec = _reconcile_counts() if vault.exists() and (not only or only == 'local') else None
+    if rec is not None:
+        missing, unusable, unindexed = rec.get('missing_on_disk', 0), rec.get('unusable', 0), rec.get('not_indexed', 0)
+        bad = missing or unusable or unindexed
+        parts = [f'{missing} 篇索引里有、正文文件不在了' if missing else '',
+                 f'{unusable} 篇在盘上但读不出（缺 meta / 没有完整版本）' if unusable else '',
+                 f'{unindexed} 篇正文在、索引里没有' if unindexed else '']
+        rows.append(row('reconcile', '归档对账', 'notice' if bad else 'ready',
+                        '盘上的归档和索引对得上' if not bad else '，'.join(x for x in parts if x),
+                        '' if not bad else '跑 `python -m link_brain reindex` 看逐篇原因；正文丢了的、还在收藏里的下次同步会重抓，'
+                                           '不在收藏里的要从备份找回或重新导入那篇链接。',
+                        optional=True))
+    if (not only or only in ('xhs', 'favorites', 'attachments')) and accounts is not None:
+        rows.append(accounts.xhs_status(deep=only is not None))
+    try:
+        from . import providers
+        configured = providers.resolve('textAI', ai_config.with_model(ai_config.load())) is not None
+    except (ImportError, OSError, ValueError, UnicodeError):
+        configured = False
+    rows.append(row('ai', 'AI', 'configured' if configured else 'unconfigured',
+                             '已配置（未调用验证）' if configured else '可选，未配置',
+                             '在下方 AI 设置中配置并点击「测试」。', optional=True))
+    if only:
+        rows = [r for r in rows if r['id'] == only or (r['id'] == 'xhs' and only in ('favorites', 'attachments')) or (only == 'local' and r['id'] in ('python', 'archive', 'obsidian', 'raw', 'reconcile', 'ai'))]
+    return {'core_ready': ready, 'xhs_ready': any(r['id'] == 'xhs' and r['state'] == 'ready' for r in rows),
+            'vault': str(vault), 'python': info, 'checks': rows}
+
+
+def run(args) -> int:
+    result = diagnose(obsidian_dir=args.obsidian_dir, only=getattr(args, 'only', None))
+    if args.json:
+        try:
+            from .read import dump_json
+        except ImportError:   # read 连带要 yaml：缺依赖时照 dump_json 的写法直写 UTF-8 字节
+            def dump_json(payload):
+                line = json.dumps(payload, ensure_ascii=False) + '\n'
+                if hasattr(sys.stdout, 'buffer'):
+                    sys.stdout.flush()
+                    sys.stdout.buffer.write(line.encode('utf-8'))
+                    sys.stdout.buffer.flush()
+                else:
+                    sys.stdout.write(line)
+        dump_json(result)
+    else:
+        marks = {'ready': '✅', 'configured': '○', 'unconfigured': '○', 'unknown': '⚠', 'missing': '⚠', 'notice': '⚠'}
+        lines = []
+        for r in result['checks']:
+            lines.append(f"{r['label']} {marks.get(r['state'], '❌')} {r['message']}")
+            if r['next_step']:
+                lines.append('  下一步：' + r['next_step'])
+        text = '\n'.join(lines) + '\n'
+        if hasattr(sys.stdout, 'buffer'):
+            sys.stdout.buffer.write(text.encode('utf-8'))
+        else:
+            print(text, end='')
+    return 0 if result['core_ready'] else 1
+
+
+def _reconcile_counts():
+    """只读打开索引（不建库、不迁移、不改任何文件），数对账三类。打不开就不报这一行。"""
+    import sqlite3
+    path = storage.index_db_path()
+    if not path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            from . import index as index_mod
+            rep = index_mod.reconcile(conn)
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+    return {k: len(v) for k, v in rep.items()}

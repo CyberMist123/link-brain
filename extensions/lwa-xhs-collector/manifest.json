@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "LWA 小红书收集",
+  "version": "0.1.1",
+  "description": "在小红书网页里把笔记记进本机 Light Web Archive 的待抓队列。只读页面，不滚动、不发请求。",
+  "minimum_chrome_version": "111",
+  "permissions": ["nativeMessaging"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://www.xiaohongshu.com/*", "https://www.rednote.com/*", "https://rednote.com/*"],
+      "js": ["extract.js", "content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.xiaohongshu.com/*", "https://www.rednote.com/*", "https://rednote.com/*"],
+      "js": ["page_state.js"],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    }
+  ]
+}

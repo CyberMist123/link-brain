@@ -1,0 +1,28 @@
+.link-brain/
+vault-dev/
+*.local.*
+.env
+cookies.json
+see-tmp/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+vault/
+# 本机杂物：虚拟环境、录音素材、历史备份、私人文件——一律不进公开仓
+.venv/
+.demucs-env/
+elevenlabs-*/
+demucs-install.log
+nul
+*.bundle
+*.ics
+*.kdbx
+
+# node 测试依赖（npm i -D playwright 后出现）
+node_modules/
+
+# tests/tools/synth_vault.py 造合成测试库时的 LINK_BRAIN_HOME
+.lbhome-synth/
+
+.venv

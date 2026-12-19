@@ -1,0 +1,24 @@
+# 小模型派生（Lot 4）和向量索引的可配置项。
+# CONVENTIONS §4.8：这里只留提示词裁剪上限、embedding；模型名和接口地址只认插件设置（data.json），
+# 不再从这里回落。概要用哪个模型 = 设置里的「归档摘要模型」（默认和文本 AI 相同）。
+# 价格不在这里：只有 link_brain/pricing.json（+ 用户覆盖），由 link_brain/pricing.py 算（ARCH-AUDIT 第 2 批）。
+
+# 输入：正文 + 视频文字稿 + 画面文字 + 图片 OCR + 评论（去水话），绝不塞 mcp_raw.json。
+# 1209：各部分共用 total_chars（水位法分：短的给全，长的均匀取段）；以前正文 4000 字 / 每图 500 字 / 前 40 条评论，
+# 视频文字稿和画面文字没给。comment_chars = 单条评论上限。
+limits:
+  total_chars: 24000
+  comment_chars: 300
+  max_tags: 8
+
+# Lot B：embedding 旁挂（可选层）。拿不到 key / 没跑过 `python -m link_brain embed` /
+# numpy 缺失时，检索退纯词法，行为与没有这一层完全一致（fail-open 硬约束）。
+# 接口和 key 在设置的 embedAI（默认：环境变量 DASHSCOPE_API_KEY + 百炼 OpenAI 兼容 /embeddings），绝不写进本仓。
+embedding:
+  # 本机 key 走的 MaaS 网关没有 text-embedding-v4，用它有的 qwen3.7 embedding flash
+  model: qwen3.7-text-embedding-flash
+  # 留空 = 用 embedAI 的接口地址；这里写完整 URL 会盖过它
+  endpoint: ""
+  dimensions: 1024
+  # 查询向量单次 HTTP 超时（秒）；超时/失败即退纯词法
+  query_timeout_sec: 5
