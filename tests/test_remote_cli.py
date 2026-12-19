@@ -234,17 +234,22 @@ def test_standalone_process_serves_and_stops_itself_when_disabled(tmp_path):
     sdir = tmp_path / "st"
     token = rstore.AuthStore(sdir).new_personal("独立进程")["token"]
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    console = tmp_path / "console.log"
+    out = console.open("wb")
     proc = subprocess.Popen([sys.executable, "-m", "link_brain", "remote", "serve", "--vault", str(vault),
                              "--state-dir", str(sdir)], cwd=str(ROOT), env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=out, stderr=subprocess.STDOUT)
     try:
-        for _ in range(150):
-            if rserver.probe_health(port, 0.5):
-                break
-            time.sleep(0.2)
-        health = rserver.probe_health(port)
+        health, deadline = None, time.monotonic() + 90   # 冷机器上光导入就要十几秒
+        while not health and proc.poll() is None and time.monotonic() < deadline:
+            health = rserver.probe_health(port, 2)
+            if not health:
+                time.sleep(0.2)
+        log = sdir / "server.log"
+        assert health, (f"90 秒内没应答，退出码 {proc.poll()}\n{console.read_text('utf-8', 'replace')[-2000:]}\n"
+                        f"{log.read_text('utf-8', 'replace')[-2000:] if log.exists() else '没有 server.log'}")
         from link_brain import procs
-        assert health and health["pid"] in {proc.pid, *procs.descendants(proc.pid)}
+        assert health["pid"] in {proc.pid, *procs.descendants(proc.pid)}
         r = httpx.post(f"http://127.0.0.1:{port}/mcp", headers={"Authorization": "Bearer " + token,
                        "Accept": "application/json, text/event-stream"},
                        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read", "arguments": {"path": AGENT, "max_chars": 50}}})
@@ -258,6 +263,7 @@ def test_standalone_process_serves_and_stops_itself_when_disabled(tmp_path):
     finally:
         if proc.poll() is None:
             proc.kill()
+        out.close()
 
 
 # ------------------------------------------------------------------ 重启 / 停用要停到真正在听的旧进程（1010）
