@@ -2655,7 +2655,7 @@ var require_danmaku = __commonJS({
     var waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
     function withNotesLock(targetApp, file, fn) {
       const map = targetApp && (targetApp.__lbNotesLocks || (targetApp.__lbNotesLocks = /* @__PURE__ */ new Map())) || writeQueues;
-      const key = String(file || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/(^|\/)\.?_archive\//, "$1_archive/");
+      const key = String(file || "").replace(/\\/g, "/").split("/").slice(-3).join("/");
       const prev = map.get(key) || Promise.resolve();
       const next = prev.catch(() => {
       }).then(fn);
@@ -6697,7 +6697,8 @@ var require_player_ui = __commonJS({
           if (archiveLayout && typeof archiveLayout.rebaseArchivePath === "function") return archiveLayout.rebaseArchivePath(rel, plugin.archiveDir, plugin.trashDir);
           return String(rel || "").replace(/\\/g, "/");
         };
-        const catVaultRel = typeof plugin.archivePath === "function" ? plugin.archivePath("catalog-data.json") : lbRel(archiveLayout ? archiveLayout.archivePath(plugin.archiveDir, "catalog-data.json") : "_archive/catalog-data.json");
+        if (typeof plugin.archivePath !== "function" && !archiveLayout) return null;
+        const catVaultRel = typeof plugin.archivePath === "function" ? plugin.archivePath("catalog-data.json") : lbRel(archiveLayout.archivePath(plugin.archiveDir, "catalog-data.json"));
         const catalogAbs = path2.join(vaultBase, catVaultRel);
         if (!fs2.existsSync(catalogAbs)) return null;
         const rootAbs = path2.dirname(path2.dirname(catalogAbs));

@@ -347,7 +347,7 @@ let persisting = 0;
 const _localNotesLocks = new Map();
 function withNotesLock(targetApp, file, fn) {
   const map = (targetApp && (targetApp.__lbNotesLocks || (targetApp.__lbNotesLocks = new Map()))) || _localNotesLocks;
-  const key = String(file || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/(^|\/)\.?_archive\//, '$1_archive/');
+  const key = String(file || '').replace(/\\/g, '/').split('/').slice(-3).join('/');   // 来源/编号/notes.json：两种归档布局下都一样（和 danmaku.js 的同一句要一致）
   const prev = map.get(key) || Promise.resolve();
   const next = prev.catch(() => {}).then(fn);
   const tracked = next.finally(() => { if (map.get(key) === tracked) map.delete(key); });

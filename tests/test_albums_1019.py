@@ -122,6 +122,12 @@ def test_sync_named_unknown_board_reads_list_first(reader):
     assert out["unknown"] == ["没这个"]
 
 
+def _only_acc_sleep(monkeypatch, acc, slept):
+    """只换 accounts 自己看到的 time：直接改 time.sleep 是全局的，别的测试留下的后台线程也会记进来（Linux CI 上撞到过）。"""
+    import types
+    monkeypatch.setattr(acc, "time", types.SimpleNamespace(**{**vars(acc.time), "sleep": slept.append}))
+
+
 def test_captcha_hold_never_pauses_clears_or_retries_on_any_route(monkeypatch):
     """1212 契约 §6：无论附件还是收藏 / 专辑页签，撞上 CAPTCHA_REQUIRED / NOT_LOGGED_IN 一律原样抛出，零等待、零自动 /risk/clear、零重发。"""
     from link_brain.sources.xiaohongshu import accounts as acc
@@ -133,7 +139,7 @@ def test_captcha_hold_never_pauses_clears_or_retries_on_any_route(monkeypatch):
         raise acc.ReaderError("CAPTCHA_REQUIRED", "要验证")
 
     monkeypatch.setattr(acc, "_api", fake)
-    monkeypatch.setattr(acc.time, "sleep", slept.append)
+    _only_acc_sleep(monkeypatch, acc, slept)
     for route in ("/api/v1/attachments/download", "/api/v1/favorites", "/api/v1/boards", "/api/v1/boards/notes?board_id=b1"):
         calls.clear()
         with pytest.raises(acc.ReaderError) as e:
@@ -147,7 +153,7 @@ def test_check_risk_hold_raises_immediately_without_waiting_or_clearing(monkeypa
     since = datetime.now().astimezone() - timedelta(minutes=2)
     monkeypatch.setattr(acc, "risk_hold", lambda: {"code": "CAPTCHA_REQUIRED", "since": since.isoformat()})
     monkeypatch.setattr(acc, "_api", lambda m, r, **k: cleared.append(r) or {})
-    monkeypatch.setattr(acc.time, "sleep", slept.append)
+    _only_acc_sleep(monkeypatch, acc, slept)
     with pytest.raises(acc.ReaderError):
         acc.check_risk_hold()
     assert cleared == [] and slept == []

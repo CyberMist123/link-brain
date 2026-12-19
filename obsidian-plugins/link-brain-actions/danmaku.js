@@ -339,7 +339,7 @@ const waitMs = ms => new Promise(r => setTimeout(r, ms));
 // 与 annotate-view.js 的 persist 共用 app.__lbNotesLocks（按归一化路径串行读改写，消除左栏批注与全屏发弹幕并发交错覆盖）
 function withNotesLock(targetApp, file, fn) {
   const map = (targetApp && (targetApp.__lbNotesLocks || (targetApp.__lbNotesLocks = new Map()))) || writeQueues;
-  const key = String(file || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/(^|\/)\.?_archive\//, '$1_archive/');
+  const key = String(file || '').replace(/\\/g, '/').split('/').slice(-3).join('/');   // 来源/编号/notes.json：两种归档布局下都一样（和 annotate-view.js 的同一句要一致）
   const prev = map.get(key) || Promise.resolve();
   const next = prev.catch(() => {}).then(fn);
   const tracked = next.finally(() => { if (map.get(key) === tracked) map.delete(key); });

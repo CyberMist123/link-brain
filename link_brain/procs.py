@@ -146,14 +146,26 @@ def _win_process_table() -> list[Proc]:
     return out
 
 
+def _proc_created(pid: int, boot: float, hz: int) -> float | None:
+    """Linux：/proc/<pid>/stat 第 22 格 = 开机后多少拍启动的。进程名里可能有空格和括号，从最后一个 ) 往后数。"""
+    try:
+        return boot + int(Path(f"/proc/{pid}/stat").read_text("utf-8", "replace").rsplit(")", 1)[1].split()[19]) / hz
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def _posix_process_table() -> list[Proc]:
     res = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=15)
+    boot, hz = None, 100   # macOS 没有 /proc：创建时间留 None（= 查不清，当活着）
+    with contextlib.suppress(OSError, StopIteration, ValueError):
+        boot = float(next(x for x in Path("/proc/stat").read_text("utf-8").splitlines() if x.startswith("btime ")).split()[1])
+        hz = os.sysconf("SC_CLK_TCK")
     out: list[Proc] = []
     for line in res.stdout.splitlines():
         parts = line.split(None, 2)
         if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
             out.append({"pid": int(parts[0]), "ppid": int(parts[1]), "name": os.path.basename(parts[2]),
-                        "created": None})
+                        "created": None if boot is None else _proc_created(int(parts[0]), boot, hz)})
     return out
 
 

@@ -137,6 +137,10 @@ def test_detached_child_survives_parent_kill_tree_and_parent_exit(tmp_path):
         table = procs.process_table()
         me = next(p for p in table if p["pid"] == fake)
         assert me["ppid"] != parent.pid, "假读取服务不应挂在 python 下"
+        deadline = time.monotonic() + 5   # 中转 cmd 报完 pid 才退，慢机器上要等一下
+        while procs.parent_alive(fake, table) is not None and time.monotonic() < deadline:
+            time.sleep(.05)
+            table = procs.process_table()
         assert procs.parent_alive(fake, table) is None, "中转 cmd 应已退出"
         # 父 python 的整棵树里没有它
         assert fake not in procs.select_kill_pids(table, parent.pid)

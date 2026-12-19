@@ -72,9 +72,10 @@ module.exports = (obsidian, plugin, deps = {}) => {
       if (archiveLayout && typeof archiveLayout.rebaseArchivePath === 'function') return archiveLayout.rebaseArchivePath(rel, plugin.archiveDir, plugin.trashDir);
       return String(rel || '').replace(/\\/g, '/');
     };
+    if (typeof plugin.archivePath !== 'function' && !archiveLayout) return null;   // 不知道归档在哪就不猜，退回走后端
     const catVaultRel = typeof plugin.archivePath === 'function'
       ? plugin.archivePath('catalog-data.json')
-      : lbRel(archiveLayout ? archiveLayout.archivePath(plugin.archiveDir, 'catalog-data.json') : '_archive/catalog-data.json');
+      : lbRel(archiveLayout.archivePath(plugin.archiveDir, 'catalog-data.json'));
     const catalogAbs = path.join(vaultBase, catVaultRel);
     if (!fs.existsSync(catalogAbs)) return null;
     const rootAbs = path.dirname(path.dirname(catalogAbs)); // 收藏库根（支持子目录挂载）

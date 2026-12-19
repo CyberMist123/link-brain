@@ -169,7 +169,9 @@ def test_child_does_not_hang_when_grandchild_holds_the_pipe(monkeypatch, tmp_pat
         "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(25)'])\n"
         "print(json.dumps({'type': 'result', 'ok': True, 'message': 'done'}), flush=True)\n", encoding="utf-8")
     real_popen = subprocess.Popen
-    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: real_popen([sys.executable, str(script)], **kw))
+    # 只替换要测的那个子命令；收尾时查进程表用的 ps 照常跑
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: real_popen(
+        [sys.executable, str(script)] if "link_brain" in cmd else cmd, **kw))
     got = []
     t0 = time.monotonic()
     result = pipeline.run_command(["x"], timeout_min=1, on_line=got.append)
