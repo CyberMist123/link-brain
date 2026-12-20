@@ -1556,3 +1556,10 @@ vault/
   没有 data.json（纯命令行）= 不限，默认 lb-page；有 data.json 却没有 `pageFormats` = 11-03 之前的插件，只写 dataviewjs。
 - 以后加新写法：先让插件能画、加进 `PAGE_FORMATS`，后端才开始写。插件遇到 LWA 页面块里不认识的写法（后端比插件新）只提示「插件需要更新」，
   笔记损坏检查（`noteDamage` / `restore.diagnose`）认「有一个代码块载入 annotate-view.js」，不看块是哪种写法。
+
+## 2026-12-21 `catalog-data.json` 紧凑落盘（issue 2）
+
+- `catalog-data.json` 不再缩进：`catalog.dump_data()`（`separators=(",", ":")`），build / `patch_items` / `drop_items` 都走它。3500 篇的合成库 5.25 MB → 4.33 MB。
+  目录页首开要整份读进来再解析，字节少了等的时间就少；**字段和 `schema` 都没变**，读方一律 `JSON.parse` / `json.loads`，认不出差别。
+- 兼容：以前缩进写的旧数据照常能开。内容没变时 build 不重写这个文件（比的是解析后的内容），所以升级后不会把每个库平白重写一遍，等下一次内容真变了（同步进新收藏、点星、删除）才换成紧凑的。
+- 想肉眼看：`python -m json.tool _archive/catalog-data.json`。

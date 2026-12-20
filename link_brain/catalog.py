@@ -883,6 +883,16 @@ def _write_if_changed(path: Path, text: str) -> bool:
     return True
 
 
+def dump_data(payload: dict[str, Any]) -> str:
+    """catalog-data.json 的落盘写法（issue 2）：紧凑 JSON，不缩进、不留空格。
+
+    目录页首开要把整份读进来再解析，字节数直接就是等待：以前 ``indent=1`` 一个键一行，3500 篇的合成库 5.25 MB，
+    紧凑写 4.33 MB（少 17%）。读方（页面 JSON.parse、Python json.loads）认不出差别——这不是格式变更，schema 不动。
+    以前缩进写的旧数据照常能开；内容没变时 build 不重写它（_same_content 比的是解析后的内容），
+    所以升级后不会平白把每个库重写一遍，等下一次内容真变了才换成紧凑的。build / patch_items / drop_items 都走这里。"""
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 def _same_content(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """两份 catalog-data 除了生成时间以外是不是一样（built_at、index.generated_at 每次都变，不算内容）。"""
     def strip(d: dict[str, Any]) -> dict[str, Any]:
@@ -1061,7 +1071,7 @@ def build(vault: Path | None = None, *, source: str | None = None) -> tuple[Path
             f'{{"built_at":{json.dumps(now.isoformat(), ensure_ascii=False)},"items":{search_items_json}}}',
         )
     if changed:
-        storage.atomic_write_text(data_path, json.dumps(payload, ensure_ascii=False, indent=1))
+        storage.atomic_write_text(data_path, dump_data(payload))
 
     catalog_path = vault / pages["catalog"]
     # 先写脚本再写页：页面载入时脚本已经是新的
@@ -1157,7 +1167,7 @@ def patch_items(updates: dict[str, dict[str, Any]], vault: Path | None = None, *
                         it[key] = value
                         changed += 1
             if changed:
-                storage.atomic_write_text(data_path, json.dumps(data, ensure_ascii=False, indent=1))
+                storage.atomic_write_text(data_path, dump_data(data))
                 if report is not None:
                     report["catalog_stat"] = file_stat(data_path)
             return changed
@@ -1181,7 +1191,7 @@ def drop_items(item_ids: list[str], vault: Path | None = None, *, wait_s: float 
                 return False
             data["items"] = [it for it in items if str(it.get("id")) not in gone]
             data["count"] = len(data["items"])
-            storage.atomic_write_text(data_path, json.dumps(data, ensure_ascii=False, indent=1))
+            storage.atomic_write_text(data_path, dump_data(data))
         return True
     except (storage.LockBusy, OSError, ValueError):
         return False

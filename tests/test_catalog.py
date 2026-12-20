@@ -194,3 +194,44 @@ def test_faved_later_only_for_notes_archived_on_an_earlier_day():
     assert got("2026-12-18T06:00:00+11:00") is None, "当天就收藏的：看入库时间就够"
     assert got("2026-12-20T01:00:00+11:00", "2026-12-17T01:00:00+11:00") is None, "多个号：看最早那次"
     assert got() is None and got("") is None and got("2026-12-19T21:10:09+11:00", at="") is None
+
+
+def test_data_is_written_compact_and_old_indented_data_still_opens(tmp_path, monkeypatch):
+    """issue 2：catalog-data.json 紧凑落盘（不缩进），读方认不出差别；以前缩进写的旧数据照常能开、内容没变不重写，
+    星标 / 删除就地改的时候才顺手换成紧凑的。"""
+    monkeypatch.setenv(storage.ENV_VAULT, str(tmp_path))
+    _make_object(tmp_path, "a1", title="第一篇", tags=["AI"], summary="概要一", stem="第一篇")
+    _make_object(tmp_path, "b2", title="第二篇", tags=["咖啡"], summary="概要二", stem="第二篇")
+    catalog.build()                       # 第一次顺带迁移出 索引.md（index.migrated），第二次起内容才稳定
+    _, total, data_path = catalog.build()
+    assert total == 2
+    raw = data_path.read_text(encoding="utf-8")
+    assert "\n" not in raw and '": ' not in raw and '", "' not in raw, "紧凑：没有换行、没有多余空格"
+    data = json.loads(raw)
+    assert data["schema"] == catalog.CATALOG_SCHEMA
+    assert sorted(it["title"] for it in data["items"]) == ["第一篇", "第二篇"]
+    assert raw == catalog.dump_data(data), "落盘写法只有 dump_data 这一种"
+    assert len(raw.encode("utf-8")) < len(json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))
+
+    # 旧版程序写的（缩进）：内容一样 → build 不重写它，页面照常能读
+    old_text = json.dumps(data, ensure_ascii=False, indent=1)
+    data_path.write_text(old_text, encoding="utf-8")
+    catalog.build()
+    assert data_path.read_text(encoding="utf-8") == old_text, "内容没变：不平白重写一遍"
+    assert json.loads(data_path.read_text(encoding="utf-8"))["count"] == 2
+
+    # 就地改（星标）：读得懂缩进的旧数据，写回去是紧凑的
+    report: dict = {}
+    assert catalog.patch_items({"xhs-a1": {"starred": True, "starred_at": "2026-12-20T10:00:00+11:00"}}, tmp_path, report=report) == 2
+    after = data_path.read_text(encoding="utf-8")
+    assert "\n" not in after
+    patched = json.loads(after)
+    assert next(it for it in patched["items"] if it["id"] == "xhs-a1")["starred"] is True
+    assert report["catalog_stat"]["size"] == len(after.encode("utf-8"))
+
+    # 就地删：同样紧凑
+    data_path.write_text(json.dumps(patched, ensure_ascii=False, indent=1), encoding="utf-8")
+    assert catalog.drop_items(["xhs-b2"], tmp_path) is True
+    left = data_path.read_text(encoding="utf-8")
+    assert "\n" not in left
+    assert [it["id"] for it in json.loads(left)["items"]] == ["xhs-a1"] and json.loads(left)["count"] == 1
