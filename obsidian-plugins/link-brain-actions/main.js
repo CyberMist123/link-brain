@@ -46,8 +46,8 @@ var require_page_host = __commonJS({
       if (head === "_trash" || head === "._trash") return trashDir + tail;
       return s;
     }
-    async function lbLoadPage(app, folder, script, names) {
-      const loc = await lbFindRoot(app, folder);
+    async function lbLoadPage(app, folder, script, names, known) {
+      const loc = known || await lbFindRoot(app, folder);
       const { root, archiveDir, trashDir, layout } = loc;
       const file = (root ? root + "/" : "") + archiveDir + "/" + script;
       let stat = null;
@@ -69,7 +69,7 @@ var require_page_host = __commonJS({
       try {
         const code = await app.vault.adapter.read(file);
         const fn = new (Object.getPrototypeOf(async function() {
-        })).constructor(...params, code);
+        })).constructor(...params, code + "\n//# sourceURL=lb-page/" + script);
         if (ver) cache[key] = { ver, fn };
         return { root, archiveDir, trashDir, layout, file, ver, run: fn, error: null };
       } catch (e) {
@@ -81,6 +81,8 @@ var require_page_host = __commonJS({
     var SCRIPT_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.js$/;
     var KEY_RE = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*(.*)$/;
     var RESERVED = /* @__PURE__ */ new Set(["dv", "app", "script", "arguments", "eval"]);
+    var DATA_SCRIPTS = /* @__PURE__ */ new Set(["catalog-page.js", "starred-page.js", "chat-page.js"]);
+    var DATA_FILE = "catalog-data.json";
     function parseBlock(source) {
       const out = { script: "", params: {}, error: "" };
       for (const raw of String(source == null ? "" : source).split(/\r?\n/)) {
@@ -122,6 +124,35 @@ var require_page_host = __commonJS({
       const app = plugin.app;
       const live = /* @__PURE__ */ new Set();
       let attached = false;
+      const mark = (name) => {
+        try {
+          if (plugin && typeof plugin.bootMarkOnce === "function") plugin.bootMarkOnce(name);
+        } catch {
+        }
+      };
+      const locMemo = /* @__PURE__ */ new Map();
+      let locMemoSig = null;
+      const locSig = () => [plugin && plugin.lbRoot, plugin && plugin.archiveDir, plugin && plugin.trashDir, plugin && plugin.archiveLayout].join("|");
+      async function locate(folder, { fresh = false } = {}) {
+        const sig = locSig();
+        if (sig !== locMemoSig) {
+          locMemo.clear();
+          locMemoSig = sig;
+        }
+        const hit = fresh ? null : locMemo.get(folder);
+        if (hit) return { loc: hit, memo: true };
+        const loc = await lbFindRoot(app, folder);
+        if (locSig() === sig) locMemo.set(folder, loc);
+        return { loc, memo: false };
+      }
+      const sameLoc = (a, b) => !!a && !!b && a.root === b.root && a.archiveDir === b.archiveDir && a.trashDir === b.trashDir && a.layout === b.layout;
+      function prefetchData(script, loc) {
+        if (!DATA_SCRIPTS.has(script) || !plugin || typeof plugin.catalogPrefetch !== "function") return;
+        try {
+          plugin.catalogPrefetch({ file: (loc.root ? loc.root + "/" : "") + loc.archiveDir + "/" + DATA_FILE, script });
+        } catch {
+        }
+      }
       function failBox(el, text) {
         try {
           const doc = el.ownerDocument || document;
@@ -192,7 +223,20 @@ var require_page_host = __commonJS({
         if (entry.alive === false) return false;
         const names = Object.keys(block.params);
         const envNames = Object.keys(env || {}).filter((k) => !RESERVED.has(k) && !(k in block.params));
-        const page = await lbLoadPage(app, folderOf(sourcePath), block.script, names.concat(envNames));
+        mark("page:block:" + block.script);
+        const folder = folderOf(sourcePath);
+        let found = await locate(folder);
+        prefetchData(block.script, found.loc);
+        let page = await lbLoadPage(app, folder, block.script, names.concat(envNames), found.loc);
+        if (!page.run && found.memo) {
+          const again = await locate(folder, { fresh: true });
+          if (!sameLoc(again.loc, found.loc)) {
+            found = again;
+            prefetchData(block.script, found.loc);
+            page = await lbLoadPage(app, folder, block.script, names.concat(envNames), found.loc);
+          }
+        }
+        mark("page:loaded:" + block.script);
         entry.file = page.file;
         if (entry.alive === false) return false;
         if (requireLive && !el.isConnected) return false;
@@ -213,8 +257,18 @@ var require_page_host = __commonJS({
         dv.__lbArchiveDir = page.archiveDir;
         dv.__lbTrashDir = page.trashDir;
         dv.__lbLayout = page.layout;
+        const dataPage = DATA_SCRIPTS.has(block.script) && plugin && typeof plugin.catalogNotePage === "function";
+        const calledBefore = dataPage ? plugin._catalogReadCalls || 0 : 0;
+        const hadData = dataPage ? !!(plugin.catalogCache && plugin.catalogCache.data) : false;
         try {
           await page.run(dv, app, ...values);
+          mark("page:ran:" + block.script);
+          if (dataPage) {
+            try {
+              plugin.catalogNotePage({ script: block.script, calledBefore, hadData });
+            } catch {
+            }
+          }
           entry.ver = page.ver;
           entry.lastError = null;
           return true;
@@ -276,6 +330,7 @@ var require_page_host = __commonJS({
           live.delete(entry);
         });
         const schedule = (file) => {
+          if (app.workspace && app.workspace.layoutReady === false) return;
           const fp = String(file && file.path || "");
           if (!alive || !file || !/\.md$/i.test(fp)) return;
           if (/(?:^|\/)PersonalWiki\//i.test(fp) && block.script !== "wiki-view.js") return;
@@ -405,6 +460,13 @@ var require_page_host = __commonJS({
             }
           }
           live.clear();
+        },
+        // 空闲预热（issue 2，plugin.prewarmCatalog）：把一张页的脚本先读好、编译好，放进和真打开时同一份按版本的缓存；不画任何东西
+        async prewarm(folder, script) {
+          if (!SCRIPT_RE.test(String(script || ""))) return false;
+          const found = await locate(String(folder || ""));
+          const page = await lbLoadPage(app, String(folder || ""), script, [], found.loc);
+          return !!page.run;
         },
         // 别处（重建目录之后、设置里换了东西）要页面立刻重跑：和 Dataview 的 refresh-views 一样
         refreshAll() {
@@ -1093,7 +1155,12 @@ var require_remote_ui = __commonJS({
         addFolder,
         setEnabled,
         // onload：data.json 里的 remote 段挂到 settings 上（mergeSettings 只认 DEFAULT_SETTINGS 的键，不挂会在下次保存时丢）
-        async attach() {
+        // raw（issue 2）：调用方手上刚从磁盘读到的整份 data.json（onload、外部改动后重读）——给了就直接用，不再读第二遍盘；不给照旧自己读
+        async attach(raw) {
+          if (raw !== void 0) {
+            plugin.settings.remote = normalizeRemote(raw && raw.remote);
+            return;
+          }
           await syncFromDisk();
         },
         // 插件任何一次保存前调：remote 段以磁盘为准（除非这一页刚经 saveRemote 改过）
@@ -10149,7 +10216,7 @@ var require_settings_v6 = __commonJS({
           }).then((r) => r.controlEl.createSpan({ cls: "lb-unit", text: "分钟" }));
           tab.link(row(att, tab, "还没下到的附件", "自动下不来的附件，在这里一篇一篇手动补。"), "查看", async () => {
             try {
-              const data = plugin.catalogCache?.data || JSON.parse(await plugin.app.vault.adapter.read(arcPath("catalog-data.json")));
+              const data = plugin.catalogCache?.data || (typeof plugin.loadCatalogData === "function" ? await plugin.loadCatalogData() : JSON.parse(await plugin.app.vault.adapter.read(arcPath("catalog-data.json"))));
               plugin.openAttachments(data.items.filter((it) => it.attachment === "待补"));
             } catch (e) {
               plugin.notify("这一块暂时读不到：" + e.message, { kind: "error" });
@@ -16252,6 +16319,31 @@ var require_agent_view = __commonJS({
 });
 
 // obsidian-plugins/link-brain-actions/main.src.js
+var LB_BOOT_MAX = 120;
+function lbBootNow() {
+  try {
+    if (typeof performance !== "undefined" && performance && typeof performance.now === "function") return performance.now();
+  } catch {
+  }
+  return Date.now();
+}
+var LB_BOOT = { evalAt: lbBootNow(), marks: [], seen: /* @__PURE__ */ new Set() };
+function lbBootMark(name, extra) {
+  if (LB_BOOT.marks.length >= LB_BOOT_MAX) return null;
+  const m = { name: String(name), at: Math.round(lbBootNow() * 10) / 10 };
+  if (extra !== void 0) m.extra = extra;
+  LB_BOOT.marks.push(m);
+  LB_BOOT.seen.add(m.name);
+  return m;
+}
+lbBootMark("main.js:eval");
+var STARTUP_IDLE_MS = 3e3;
+var STARTUP_IDLE_TIMEOUT_MS = 5e3;
+var CATALOG_PREFETCH_HOLD_MS = 4e3;
+var CATALOG_LIB_KEY = "lb-catalog-read";
+var CATALOG_OPENED_KEY = "lb-catalog-opened";
+var CATALOG_PREWARM_RECENT_MS = 14 * 24 * 3600 * 1e3;
+var CATALOG_PREWARM_DELAY_MS = 4e3;
 var obsidian = require("obsidian");
 var { Plugin, Notice: Notice2, TFile, Modal, PluginSettingTab, Setting, requestUrl } = obsidian;
 function lazyNodeModule(name) {
@@ -17357,6 +17449,11 @@ var TAB_ALIAS = {
 var LinkBrainActions = class extends Plugin {
   async onload() {
     const started = Date.now();
+    this.bootMark("onload:start");
+    try {
+      this.app?.workspace?.onLayoutReady?.(() => this.bootMark("layout-ready"));
+    } catch {
+    }
     if (this.app && this.app.isMobile) return this.onloadMobile(started);
     this.running = null;
     this.importing = false;
@@ -17382,12 +17479,15 @@ var LinkBrainActions = class extends Plugin {
       this.commentFill = fill;
       this.taskChanged();
     };
+    let loadedRaw;
     this._readyPromise = (async () => {
       {
         const raw = await this.loadData();
+        loadedRaw = raw;
         this.snapDisk(raw);
         this.settings = mergeSettings(raw);
         this.watchSettingsFile();
+        this.bootMark("onload:settings");
       }
       try {
         if (await this.syncSetupSelectionWithAI()) await this.saveSettings();
@@ -17400,6 +17500,7 @@ var LinkBrainActions = class extends Plugin {
         console.error("[lb] 页面块写法没告诉后端", e);
       }
       await this.locateCollection();
+      this.bootMark("onload:located");
       try {
         if (await this.ensureFeatures()) await this.saveSettings();
       } catch (e) {
@@ -17407,6 +17508,7 @@ var LinkBrainActions = class extends Plugin {
       }
     })();
     await this._readyPromise;
+    this.bootMark("onload:ready");
     const recordDir = () => {
       try {
         this.recordObsidianDir();
@@ -17414,7 +17516,7 @@ var LinkBrainActions = class extends Plugin {
         console.error("[lb] 没记下插件所在的 Obsidian 目录", e);
       }
     };
-    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(recordDir);
+    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => this.afterStartupIdle(recordDir, STARTUP_IDLE_MS));
     else recordDir();
     try {
       this.hiddenMedia = LB_MODULES.hiddenMedia()(obsidian, this);
@@ -17446,7 +17548,7 @@ var LinkBrainActions = class extends Plugin {
     refreshTask().catch(console.error);
     try {
       this.remoteUI = LB_MODULES.remoteUI()(obsidian, this);
-      await this.remoteUI.attach();
+      await this.remoteUI.attach(loadedRaw);
     } catch (e) {
       console.error("[lb] 远程阅读设置没加载上", e);
     }
@@ -17476,6 +17578,7 @@ var LinkBrainActions = class extends Plugin {
         console.error(`[lb] ${file} 没加载上`, e);
       }
     }
+    this.bootMark("onload:attached");
     this.addCommand({ id: "open-onboarding", name: "打开设置", callback: () => this.openSetupPage("overview") });
     this.settingTab = new LinkBrainSettingTab(this.app, this);
     this.addSettingTab(this.settingTab);
@@ -17500,10 +17603,11 @@ var LinkBrainActions = class extends Plugin {
     const firstRunBusy = () => this.firstRunBusy();
     if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => {
       this.freshTimer = setTimeout(() => {
-        if (!firstRunBusy()) this.spawnPy(["-m", "link_brain", "catalog", "--if-dirty"]).catch(() => {
+        if (!firstRunBusy()) this.rebuildCatalogIfDirty().catch(() => {
         });
       }, 2e4);
     });
+    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => this.afterStartupIdle(() => this.prewarmCatalog(), CATALOG_PREWARM_DELAY_MS));
     this.addCommand({ id: "search-collections", name: "搜索收藏", callback: async () => {
       this.focusCatalogSearch = true;
       await this.openLibraryPage("catalog");
@@ -17563,10 +17667,261 @@ var LinkBrainActions = class extends Plugin {
     this.addRibbonIcon("library", "Link Brain：打开收藏目录", () => this.openLibraryPage("catalog"));
     this.addRibbonIcon("download", "Link Brain：导入网址（可批量）", () => this.openImportModal());
     this.onloadMs = Date.now() - started;
+    this.bootMark("onload:end");
     try {
       console.debug(`[lb] plugin onload ${this.onloadMs}ms`);
     } catch {
     }
+  }
+  // 启动时间线（issue 2，CONVENTIONS §5.8 的补充）：bootMark(name) 记一个点；bootMarkOnce 同名只记第一次（页面块每次重跑都会经过的点用它）。
+  // bootTimeline() 给验收 / tests/perf 读：{clock, origin, onloadMs, marks: [{name, at, d}]}，at = 距窗口开始加载的毫秒数
+  // （clock='performance' 时；'date' 时是时间戳，只看 d），d = 距上一个点。
+  bootMark(name, extra) {
+    return lbBootMark(name, extra);
+  }
+  bootMarkOnce(name, extra) {
+    return LB_BOOT.seen.has(String(name)) ? null : lbBootMark(name, extra);
+  }
+  bootTimeline() {
+    let clock = "date", origin = null;
+    try {
+      if (typeof performance !== "undefined" && performance && typeof performance.now === "function") {
+        clock = "performance";
+        origin = typeof performance.timeOrigin === "number" ? Math.round(performance.timeOrigin) : null;
+      }
+    } catch {
+    }
+    let prev = null;
+    const marks = LB_BOOT.marks.map((m) => {
+      const d = prev == null ? 0 : Math.round((m.at - prev) * 10) / 10;
+      prev = m.at;
+      return { ...m, d };
+    });
+    return { clock, origin, onloadMs: this.onloadMs == null ? null : this.onloadMs, marks };
+  }
+  // 「界面出来之后、手上没事时再做」（issue 2）：先等 delayMs，再等浏览器的一个空闲时段（没有 requestIdleCallback 就到点直接做）。
+  // 返回取消函数；插件卸载时自动取消。fn 可以是异步的，出错只记日志。
+  afterStartupIdle(fn, delayMs = STARTUP_IDLE_MS) {
+    let timer = null, idleId = null, over = false;
+    const run = () => {
+      if (over || this.unloading) return;
+      over = true;
+      try {
+        const r = fn();
+        if (r && typeof r.catch === "function") r.catch((e) => console.error("[lb] 启动后的空闲任务没做完", e));
+      } catch (e) {
+        console.error("[lb] 启动后的空闲任务没做完", e);
+      }
+    };
+    timer = setTimeout(() => {
+      timer = null;
+      if (over || this.unloading) return;
+      if (typeof requestIdleCallback === "function") idleId = requestIdleCallback(run, { timeout: STARTUP_IDLE_TIMEOUT_MS });
+      else run();
+    }, delayMs);
+    timer?.unref?.();
+    const cancel = () => {
+      over = true;
+      if (timer) clearTimeout(timer);
+      if (idleId != null && typeof cancelIdleCallback === "function") {
+        try {
+          cancelIdleCallback(idleId);
+        } catch {
+        }
+      }
+    };
+    if (typeof this.register === "function") this.register(cancel);
+    return cancel;
+  }
+  // ── 整份目录数据（catalog-data.json，几 MB）同一时刻只读一遍（issue 2）──
+  // 页面库 lb-page-lib.js 的 LB.data.load 经 catalogRead 取文本；page-host 在读页面脚本的同时先发起（catalogPrefetch），
+  // 读盘和「读 + 编译页面脚本」并行；两张页同时打开共用同一次读盘。解析好的对象照旧只放 catalogCache（CONVENTIONS §5.2），
+  // 这里只管把同一个文件、同一个版本的读盘合并成一次，文本交出去就放手，不留在内存里。
+  // 在途记录 _catalogRead = {file, versionP, text}：versionP / text 是 Promise（版本 = mtime:size，和页面库同一口径）。
+  //
+  // 页面脚本跟着后端走、插件跟着 BRAT 走，两边可能差一版：旧页面库不认识 catalogRead，为它预取就是白读一遍。
+  // 所以只为「上次确实来取过」的页面脚本预取（证据记在本机 localStorage，按库；见 catalogNotePage）：
+  // 默认 = 以前的行为，认出新页面库之后的下一次启动才开始并行。
+  catalogPrefetch({ file, script = "" } = {}) {
+    if (!file || this.unloading || this.mobileMode) return false;
+    if (this.catalogCache && this.catalogCache.data) return false;
+    if (this._catalogRead && this._catalogRead.file === file) return false;
+    if (!script || !this._catalogLibEvidence()[script]) return false;
+    const adapter = this.app?.vault?.adapter;
+    if (!adapter || typeof adapter.read !== "function" || typeof adapter.stat !== "function") return false;
+    const rec = { file };
+    this.bootMarkOnce("catalog:read-start");
+    rec.versionP = Promise.resolve().then(() => adapter.stat(file)).then((st) => st && st.mtime ? `${st.mtime}:${st.size}` : null, () => null);
+    rec.text = rec.versionP.then((v) => {
+      if (!v) throw new Error("目录数据不在");
+      return adapter.read(file);
+    }).then((text) => {
+      this.bootMarkOnce("catalog:read-done");
+      return text;
+    });
+    rec.text.catch(() => {
+    });
+    this._catalogRead = rec;
+    rec.text.then(() => {
+    }, () => {
+    }).then(() => {
+      const t = setTimeout(() => {
+        if (this._catalogRead === rec) this._catalogRead = null;
+      }, CATALOG_PREFETCH_HOLD_MS);
+      t?.unref?.();
+    });
+    return true;
+  }
+  // 页面库来取走这个入口（记一次数，catalogNotePage 靠它认「这张页用的是新页面库」）；插件自己要用走 _catalogReadText，不记数
+  catalogRead(req) {
+    this._catalogReadCalls = (this._catalogReadCalls || 0) + 1;
+    return this._catalogReadText(req);
+  }
+  async _catalogReadText({ file, version } = {}) {
+    const adapter = this.app.vault.adapter;
+    const rec = this._catalogRead;
+    if (rec && rec.file === file) {
+      const v = await rec.versionP;
+      if (v && v === version) {
+        try {
+          return await rec.text;
+        } finally {
+          setTimeout(() => {
+            if (this._catalogRead === rec) this._catalogRead = null;
+          }, 0);
+        }
+      }
+      if (this._catalogRead === rec) this._catalogRead = null;
+    }
+    const mine = { file, versionP: Promise.resolve(version || null), text: adapter.read(file) };
+    mine.text.catch(() => {
+    });
+    this._catalogRead = mine;
+    try {
+      return await mine.text;
+    } finally {
+      setTimeout(() => {
+        if (this._catalogRead === mine) this._catalogRead = null;
+      }, 0);
+    }
+  }
+  // 插件自己要整份目录数据时（状态文案登记表、设置页「还没下到的附件」、空闲预热）走这里：
+  // 和页面库同一份缓存（catalogCache）、同一条读盘（_catalogReadText），不另读、另解析一遍。返回解析好的对象；读不到 / 解析不了就抛。
+  async loadCatalogData() {
+    const adapter = this.app.vault.adapter;
+    const file = this.archivePath("catalog-data.json");
+    const root = this.lbRoot || "";
+    let v = null;
+    try {
+      const st = typeof adapter.stat === "function" ? await adapter.stat(file) : null;
+      v = st && st.mtime ? `${st.mtime}:${st.size}` : null;
+    } catch {
+      v = null;
+    }
+    const hit = () => {
+      const c = this.catalogCache;
+      return c && v && c.version === v && c.root === root && c.data ? c.data : null;
+    };
+    if (hit()) return hit();
+    const raw = v ? await this._catalogReadText({ file, version: v }) : await adapter.read(file);
+    if (hit()) return hit();
+    const data = JSON.parse(raw);
+    if (v && !this.unloading) this.catalogCache = { version: v, root, data };
+    return data;
+  }
+  // 空闲预热（issue 2）：界面出来几秒后、手上没事时，把目录页一打开就要等的两样先备好——
+  // 编译好的页面脚本（catalog-page.js，几百 KB）和解析好的目录数据（几 MB）。之后第一次打开目录 / 问收藏不用再等读盘和解析。
+  // 不是启动必须做的事，所以排在 afterStartupIdle 里；只为最近真打开过目录页的库做（本机记号 lb-catalog-opened，两周内）；
+  // 页面已经自己读过、手机上、归档目录冲突时都不做。返回做了什么（给测试 / 基准看）。
+  async prewarmCatalog() {
+    if (this.unloading || this.mobileMode || this.layoutConflict) return "skip";
+    const last = Number(this._localGet(CATALOG_OPENED_KEY)) || 0;
+    if (!(last > 0 && Date.now() - last < CATALOG_PREWARM_RECENT_MS)) return "not-used-lately";
+    this.bootMark("prewarm:start");
+    let did = "warm";
+    try {
+      if (!(this.catalogCache && this.catalogCache.data)) {
+        await this.loadCatalogData();
+        did = "done";
+      }
+      if (this.unloading) return "skip";
+      await this.pageHost?.prewarm?.(this.lbRoot || "", "catalog-page.js");
+    } catch (e) {
+      this.bootMark("prewarm:failed");
+      return "failed";
+    }
+    this.bootMark("prewarm:done");
+    return did;
+  }
+  // page-host 每跑完一张「要整份目录数据」的页报一次：这次跑的过程中页面库有没有来取过（calledBefore = 跑之前的 _catalogReadCalls）、
+  // 跑之前手上有没有解析好的数据（有的话页面走缓存，不来取也说明不了什么）。来取过 → 记下「这张页是新页面库」；
+  // 手上没数据却没来取 → 旧页面库，把证据抹掉（脚本被换回旧版时自己纠正）。
+  catalogNotePage({ script, calledBefore = 0, hadData = false } = {}) {
+    if (!script || this.mobileMode) return null;
+    if (!this._catalogOpenedNoted) {
+      this._catalogOpenedNoted = true;
+      this._localSet(CATALOG_OPENED_KEY, Date.now());
+    }
+    const ev = this._catalogLibEvidence();
+    const called = (this._catalogReadCalls || 0) > calledBefore;
+    if (called && !ev[script]) {
+      ev[script] = 1;
+      this._localSet(CATALOG_LIB_KEY, ev);
+      return true;
+    }
+    if (!called && !hadData && ev[script]) {
+      delete ev[script];
+      this._localSet(CATALOG_LIB_KEY, ev);
+      return false;
+    }
+    return null;
+  }
+  _catalogLibEvidence() {
+    if (!this._catalogLibEv) {
+      const v = this._localGet(CATALOG_LIB_KEY);
+      this._catalogLibEv = v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    }
+    return this._catalogLibEv;
+  }
+  // 只在这台机器、这个库里有用的小记号（不进 data.json，不跟着同步走）：优先用 Obsidian 的按库 localStorage，老版本退回浏览器的
+  _localGet(key) {
+    try {
+      if (typeof this.app?.loadLocalStorage === "function") return this.app.loadLocalStorage(key);
+      if (typeof localStorage !== "undefined" && localStorage) {
+        const raw = localStorage.getItem(`${this.app?.appId || ""}-${key}`);
+        return raw ? JSON.parse(raw) : null;
+      }
+    } catch {
+    }
+    return null;
+  }
+  _localSet(key, value) {
+    try {
+      if (typeof this.app?.saveLocalStorage === "function") {
+        this.app.saveLocalStorage(key, value);
+        return true;
+      }
+      if (typeof localStorage !== "undefined" && localStorage) {
+        localStorage.setItem(`${this.app?.appId || ""}-${key}`, JSON.stringify(value));
+        return true;
+      }
+    } catch {
+    }
+    return false;
+  }
+  // 目录落后于库（同步被打断 / 别处导入过）时补建一次。「落后」= 归档目录里有 catalog-dirty.json（后端 catalog.mark_dirty 写、建完删）：
+  // 没有这个记号就不起 Python（后端的 catalog --if-dirty 这时也只会回一句「已是最新」）；查不了记号时照旧交给后端判断。
+  // 返回 'clean'（没记号，没起进程）/ 'spawned'。
+  async rebuildCatalogIfDirty() {
+    let dirty = true;
+    try {
+      dirty = !!await this.app.vault.adapter.exists(this.archivePath("catalog-dirty.json"));
+    } catch {
+      dirty = true;
+    }
+    if (!dirty) return "clean";
+    await this.spawnPy(["-m", "link_brain", "catalog", "--if-dirty"]);
+    return "spawned";
   }
   // 1127：启动期如果 Obsidian 遮罩导致预览视图在 r.el.empty() 后提前退出渲染，这里在布局就绪与切换标签页时巡检补画。
   async ensureOpenPagesRendered() {
@@ -17719,7 +18074,7 @@ var LinkBrainActions = class extends Plugin {
       const next = mergeSettings(raw);
       for (const k of Object.keys(mine)) next[k] = mine[k];
       refreshInPlace(this.settings, next);
-      await this.remoteUI?.attach?.();
+      await this.remoteUI?.attach?.(raw);
       this.app?.workspace?.trigger?.("link-brain:settings");
     } catch (e) {
       console.error("[lb] 外部改了设置，重读失败", e);
@@ -18975,7 +19330,7 @@ var LinkBrainActions = class extends Plugin {
     if (cached) return cached;
     if (!this.registryCache) this.registryCache = (async () => {
       try {
-        return JSON.parse(await this.app.vault.adapter.read(this.archivePath("catalog-data.json"))).state_registry || {};
+        return (await this.loadCatalogData()).state_registry || {};
       } catch {
         return {};
       }
@@ -20066,6 +20421,7 @@ var LinkBrainActions = class extends Plugin {
       });
     }));
     this.onloadMs = Date.now() - started;
+    this.bootMark("onload:end");
   }
   onunload() {
     for (const t of this.layoutRecheckTimers || []) clearTimeout(t);
@@ -20088,6 +20444,7 @@ var LinkBrainActions = class extends Plugin {
     clearTimeout(this.onboardTimer);
     clearTimeout(this.freshTimer);
     this.catalogCache = null;
+    this._catalogRead = null;
     if (this._stopTaskWatch) {
       try {
         this._stopTaskWatch();
@@ -22220,6 +22577,7 @@ var LinkBrainSettingTab = class extends PluginSettingTab {
     }));
   }
 };
+lbBootMark("main.js:evaluated");
 module.exports = LinkBrainActions;
 module.exports.noteCssText = noteCssText;
 Object.assign(module.exports, { mergeSettings, selectKillPids, LinkBrainSettingTab, externalSyncText, ConfirmModal, cleanLinks, parseCatsText, serializeCats });

@@ -1,3 +1,30 @@
+// 启动时间线（issue 2）：从 main.js 被执行的第一行起，把「启动 → 插件就绪 → 目录首屏」各段记在同一条时间轴上。
+// 桌面 Obsidian 里用 performance.now()（= 距这个窗口开始加载的毫秒数，和 Obsidian 自己的启动在同一条轴上）；
+// 没有 performance 的环境（node 单测的 vm）退回 Date.now()。只记数，不读盘、不起定时器；最多留 LB_BOOT_MAX 条。
+const LB_BOOT_MAX = 120;
+function lbBootNow() {
+  try { if (typeof performance !== "undefined" && performance && typeof performance.now === "function") return performance.now(); } catch {}
+  return Date.now();
+}
+const LB_BOOT = { evalAt: lbBootNow(), marks: [], seen: new Set() };
+function lbBootMark(name, extra) {
+  if (LB_BOOT.marks.length >= LB_BOOT_MAX) return null;
+  const m = { name: String(name), at: Math.round(lbBootNow() * 10) / 10 };
+  if (extra !== undefined) m.extra = extra;
+  LB_BOOT.marks.push(m);
+  LB_BOOT.seen.add(m.name);
+  return m;
+}
+lbBootMark("main.js:eval");
+// 启动后「等界面出来、手上没事再做」的事（afterStartupIdle）：布局就绪后至少等这么久，再等一个空闲时段（最多再等 STARTUP_IDLE_TIMEOUT_MS）
+const STARTUP_IDLE_MS = 3000;
+const STARTUP_IDLE_TIMEOUT_MS = 5000;
+// 预取的目录数据读完后留多久等页面来取（catalogPrefetch）：过了还没人取就放手
+const CATALOG_PREFETCH_HOLD_MS = 4000;
+const CATALOG_LIB_KEY = 'lb-catalog-read';   // 本机记号：哪些页面脚本用的是认识 plugin.catalogRead 的新页面库
+const CATALOG_OPENED_KEY = 'lb-catalog-opened';   // 本机记号：上一次真打开目录 / 问收藏页的时间戳
+const CATALOG_PREWARM_RECENT_MS = 14 * 24 * 3600 * 1000;   // 两周内打开过目录页的库才做空闲预热
+const CATALOG_PREWARM_DELAY_MS = 4000;   // 布局就绪后至少等这么久再预热（再等一个空闲时段）
 const obsidian = require("obsidian");
 const { Plugin, Notice, TFile, Modal, PluginSettingTab, Setting, requestUrl } = obsidian;
 // 1102 手机：Node 模块（child_process / path / fs / os / electron）手机上没有。模块一加载就引用会让整个插件在手机上起不来，
@@ -1016,6 +1043,9 @@ const TAB_ALIAS = { overview: ['overview'], general: ['overview'], status: ['ove
 class LinkBrainActions extends Plugin {
   async onload() {
     const started = Date.now();
+    this.bootMark('onload:start');
+    // 第一个登记的布局就绪回调：记下「Obsidian 界面就绪」落在时间线上的哪一刻（回调按登记顺序跑）
+    try { this.app?.workspace?.onLayoutReady?.(() => this.bootMark('layout-ready')); } catch {}
     // 1102：手机上只显示页面（同一个插件，桌面专用的部分一律不碰），见 onloadMobile
     if (this.app && this.app.isMobile) return this.onloadMobile(started);
     this.running = null;
@@ -1041,8 +1071,9 @@ class LinkBrainActions extends Plugin {
       this.commentFill = fill;   // 1009：后台补评论的进度（comments-fill-status.json）
       this.taskChanged();
     };
+    let loadedRaw;   // onload 读到的那份 data.json：下面 remoteUI.attach 直接用它，不再读第二遍盘（issue 2）
     this._readyPromise = (async () => {
-      { const raw = await this.loadData(); this.snapDisk(raw); this.settings = mergeSettings(raw); this.watchSettingsFile(); }
+      { const raw = await this.loadData(); loadedRaw = raw; this.snapDisk(raw); this.settings = mergeSettings(raw); this.watchSettingsFile(); this.bootMark('onload:settings'); }
       // 1008 Owner：「开始」页选了轻量版 = 不跑 AI 概要 / 识图、也不报它们的失败（后端 providers 按 setup.selected 门禁）。
       // 老用户以前 selected 可能停在轻量版、却早已配好 key 在用——第一次升级时把已配好的 AI 组件勾回去，之后以「开始」页的选择为准。
       try { if (await this.syncSetupSelectionWithAI()) await this.saveSettings(); } catch (e) { console.error('[lb] 功能选择没对齐', e); }
@@ -1050,13 +1081,17 @@ class LinkBrainActions extends Plugin {
       // 收藏库位置 + 后端（第 5 批 B2）：收藏库可能被 junction 挂进别的库的子目录——先找库里哪层带归档目录（或首次引导选的子文件夹），
       // 再解 junction 拿真路径；它的上一级是 LWA 仓库就照旧 python -m link_brain（作者本机），否则用设置里的后端命令。
       await this.locateCollection();
+      this.bootMark('onload:located');
       // 1218：可选功能开关第一次落盘（按库里已有的东西认，之后以设置为准；后端读同一份）
       try { if (await this.ensureFeatures()) await this.saveSettings(); } catch (e) { console.error('[lb] 功能开关没定下来', e); }
     })();
     await this._readyPromise;
+    this.bootMark('onload:ready');
     // 1219：只有后台任务被拉起时才读它，等界面出来再记，不占启动时间
+    // issue 2：布局就绪的回调是同步排队跑的——这件事要先加载 backend-install.js 再同步读 ~/.link-brain/config.json，
+    // 放在那里会让界面晚出来（node 里量到十几毫秒）。挪到界面出来几秒后的空闲时段。
     const recordDir = () => { try { this.recordObsidianDir(); } catch (e) { console.error('[lb] 没记下插件所在的 Obsidian 目录', e); } };
-    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(recordDir); else recordDir();
+    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => this.afterStartupIdle(recordDir, STARTUP_IDLE_MS)); else recordDir();
     try { this.hiddenMedia = LB_MODULES.hiddenMedia()(obsidian, this); this.hiddenMedia.attach(); } catch (e) { console.error('[lb] 隐藏媒体加载没挂上', e); }
     try { this.dataWatcher = LB_MODULES.dataWatcher()(this); this.dataWatcher.start(); } catch (e) { console.error('[lb] 后台数据文件轮询没挂上', e); }
     const stopTaskWatch = this.onDataChanged([
@@ -1073,7 +1108,7 @@ class LinkBrainActions extends Plugin {
       });
     }
     refreshTask().catch(console.error);
-    try { this.remoteUI = LB_MODULES.remoteUI()(obsidian, this); await this.remoteUI.attach(); } catch (e) { console.error('[lb] 远程阅读设置没加载上', e); }   // 第 6 批：远程阅读（MCP）
+    try { this.remoteUI = LB_MODULES.remoteUI()(obsidian, this); await this.remoteUI.attach(loadedRaw); } catch (e) { console.error('[lb] 远程阅读设置没加载上', e); }   // 第 6 批：远程阅读（MCP）
     // 第 5 批 B2：原「Link Brain Native Media Nav」插件并进来（图片 ←/→、滚轮翻页、点图放大、钉住媒体、视频倍速）
     try { this.mediaNav = LB_MODULES.mediaNav()(obsidian, this); this.mediaNav.attach(); } catch (e) { console.error('[lb] 图片导航没加载上', e); }
     // 1031 作者：LWA 自己的界面悬停不出提示气泡（title 白框 / Obsidian 黑气泡都不要），见 no-tooltip.js
@@ -1091,6 +1126,7 @@ class LinkBrainActions extends Plugin {
         if (r && typeof r.catch === 'function') r.catch(e => console.error(`[lb] ${file} 没挂上`, e));
       } catch (e) { console.error(`[lb] ${file} 没加载上`, e); }
     }
+    this.bootMark('onload:attached');
     // 1009：没有分步引导了——首次打开按轻量版自动装好并跑一次（home-ui firstRun），设置页顶部就是功能开关；命令 id 不变
     // 1113：先把设置页注册好，再挂启动检查——用户在「设置 → 第三方插件」里刚点启用开关时，80ms 内直接切过去，不让人干等 1.5s+
     this.addCommand({ id: 'open-onboarding', name: '打开设置', callback: () => this.openSetupPage('overview') });
@@ -1114,7 +1150,10 @@ class LinkBrainActions extends Plugin {
     // 1104（审查 2）：首轮装后端 / 一键装好在跑时不另起本地目录补建，别和它抢 CPU
     const firstRunBusy = () => this.firstRunBusy();
     // 1023 ARCH-AUDIT 第 1 批：上次同步被打断 / 别处导入过，目录还没跟上 → 打开 Obsidian 20 秒后补建一次（没有待重建就秒回、不碰文件；不占「正在跑」）
-    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => { this.freshTimer = setTimeout(() => { if (!firstRunBusy()) this.spawnPy(['-m', 'link_brain', 'catalog', '--if-dirty']).catch(() => {}); }, 20000); });
+    // issue 2：先看有没有「待重建」记号（catalog-dirty.json）再决定起不起 Python——以前每次打开 Obsidian 都起一个进程去发现「没事可做」
+    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => { this.freshTimer = setTimeout(() => { if (!firstRunBusy()) this.rebuildCatalogIfDirty().catch(() => {}); }, 20000); });
+    // issue 2：界面出来、空闲了再预热目录页的脚本和数据（见 prewarmCatalog；不占启动时间）
+    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => this.afterStartupIdle(() => this.prewarmCatalog(), CATALOG_PREWARM_DELAY_MS));
     this.addCommand({id:'search-collections',name:'搜索收藏',callback:async()=>{
       this.focusCatalogSearch=true;
       await this.openLibraryPage('catalog');
@@ -1189,7 +1228,170 @@ class LinkBrainActions extends Plugin {
     this.addRibbonIcon("download", "Link Brain：导入网址（可批量）", () => this.openImportModal());
     // 体验预算「插件对 Obsidian 启动的拖慢 ≤ 0.5 秒」的量法（CONVENTIONS §5.8）
     this.onloadMs = Date.now() - started;
+    this.bootMark('onload:end');
     try { console.debug(`[lb] plugin onload ${this.onloadMs}ms`); } catch {}
+  }
+
+  // 启动时间线（issue 2，CONVENTIONS §5.8 的补充）：bootMark(name) 记一个点；bootMarkOnce 同名只记第一次（页面块每次重跑都会经过的点用它）。
+  // bootTimeline() 给验收 / tests/perf 读：{clock, origin, onloadMs, marks: [{name, at, d}]}，at = 距窗口开始加载的毫秒数
+  // （clock='performance' 时；'date' 时是时间戳，只看 d），d = 距上一个点。
+  bootMark(name, extra) { return lbBootMark(name, extra); }
+  bootMarkOnce(name, extra) { return LB_BOOT.seen.has(String(name)) ? null : lbBootMark(name, extra); }
+  bootTimeline() {
+    let clock = 'date', origin = null;
+    try { if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') { clock = 'performance'; origin = typeof performance.timeOrigin === 'number' ? Math.round(performance.timeOrigin) : null; } } catch {}
+    let prev = null;
+    const marks = LB_BOOT.marks.map(m => { const d = prev == null ? 0 : Math.round((m.at - prev) * 10) / 10; prev = m.at; return { ...m, d }; });
+    return { clock, origin, onloadMs: this.onloadMs == null ? null : this.onloadMs, marks };
+  }
+  // 「界面出来之后、手上没事时再做」（issue 2）：先等 delayMs，再等浏览器的一个空闲时段（没有 requestIdleCallback 就到点直接做）。
+  // 返回取消函数；插件卸载时自动取消。fn 可以是异步的，出错只记日志。
+  afterStartupIdle(fn, delayMs = STARTUP_IDLE_MS) {
+    let timer = null, idleId = null, over = false;
+    const run = () => {
+      if (over || this.unloading) return;
+      over = true;
+      try { const r = fn(); if (r && typeof r.catch === 'function') r.catch(e => console.error('[lb] 启动后的空闲任务没做完', e)); }
+      catch (e) { console.error('[lb] 启动后的空闲任务没做完', e); }
+    };
+    timer = setTimeout(() => {
+      timer = null;
+      if (over || this.unloading) return;
+      if (typeof requestIdleCallback === 'function') idleId = requestIdleCallback(run, { timeout: STARTUP_IDLE_TIMEOUT_MS });
+      else run();
+    }, delayMs);
+    timer?.unref?.();
+    const cancel = () => { over = true; if (timer) clearTimeout(timer); if (idleId != null && typeof cancelIdleCallback === 'function') { try { cancelIdleCallback(idleId); } catch {} } };
+    if (typeof this.register === 'function') this.register(cancel);
+    return cancel;
+  }
+  // ── 整份目录数据（catalog-data.json，几 MB）同一时刻只读一遍（issue 2）──
+  // 页面库 lb-page-lib.js 的 LB.data.load 经 catalogRead 取文本；page-host 在读页面脚本的同时先发起（catalogPrefetch），
+  // 读盘和「读 + 编译页面脚本」并行；两张页同时打开共用同一次读盘。解析好的对象照旧只放 catalogCache（CONVENTIONS §5.2），
+  // 这里只管把同一个文件、同一个版本的读盘合并成一次，文本交出去就放手，不留在内存里。
+  // 在途记录 _catalogRead = {file, versionP, text}：versionP / text 是 Promise（版本 = mtime:size，和页面库同一口径）。
+  //
+  // 页面脚本跟着后端走、插件跟着 BRAT 走，两边可能差一版：旧页面库不认识 catalogRead，为它预取就是白读一遍。
+  // 所以只为「上次确实来取过」的页面脚本预取（证据记在本机 localStorage，按库；见 catalogNotePage）：
+  // 默认 = 以前的行为，认出新页面库之后的下一次启动才开始并行。
+  catalogPrefetch({ file, script = '' } = {}) {
+    if (!file || this.unloading || this.mobileMode) return false;
+    if (this.catalogCache && this.catalogCache.data) return false;          // 解析好的已经在手上：版本变没变由页面自己核
+    if (this._catalogRead && this._catalogRead.file === file) return false; // 已经在读
+    if (!script || !this._catalogLibEvidence()[script]) return false;       // 还没认出这张页用的是新页面库
+    const adapter = this.app?.vault?.adapter;
+    if (!adapter || typeof adapter.read !== 'function' || typeof adapter.stat !== 'function') return false;
+    const rec = { file };
+    this.bootMarkOnce('catalog:read-start');
+    // 先取版本、再读内容（和页面库同一个顺序）：读到的内容只会比这个版本新，不会比它旧——
+    // 页面随后自己取的版本和它相等，才说明这段时间文件没被换过，文本可以放心记在那个版本名下
+    rec.versionP = Promise.resolve().then(() => adapter.stat(file)).then(st => (st && st.mtime ? `${st.mtime}:${st.size}` : null), () => null);
+    rec.text = rec.versionP.then(v => { if (!v) throw new Error('目录数据不在'); return adapter.read(file); }).then(text => { this.bootMarkOnce('catalog:read-done'); return text; });
+    rec.text.catch(() => {});   // 读不到由来取的人处理（页面退回自己读、照旧报「目录数据还没生成」）
+    this._catalogRead = rec;
+    // 读完一小会儿还没人来取：放手，不把几 MB 的文本一直留着
+    rec.text.then(() => {}, () => {}).then(() => {
+      const t = setTimeout(() => { if (this._catalogRead === rec) this._catalogRead = null; }, CATALOG_PREFETCH_HOLD_MS);
+      t?.unref?.();
+    });
+    return true;
+  }
+  // 页面库来取走这个入口（记一次数，catalogNotePage 靠它认「这张页用的是新页面库」）；插件自己要用走 _catalogReadText，不记数
+  catalogRead(req) { this._catalogReadCalls = (this._catalogReadCalls || 0) + 1; return this._catalogReadText(req); }
+  async _catalogReadText({ file, version } = {}) {
+    const adapter = this.app.vault.adapter;
+    const rec = this._catalogRead;
+    if (rec && rec.file === file) {
+      const v = await rec.versionP;
+      if (v && v === version) {
+        // 交给来取的人；下一拍放手（同一拍里来取的另一张页还拿得到同一份）
+        try { return await rec.text; }
+        finally { setTimeout(() => { if (this._catalogRead === rec) this._catalogRead = null; }, 0); }
+      }
+      if (this._catalogRead === rec) this._catalogRead = null;   // 版本对不上（读起来之后文件又变了）：作废，下面重读
+    }
+    const mine = { file, versionP: Promise.resolve(version || null), text: adapter.read(file) };
+    mine.text.catch(() => {});
+    this._catalogRead = mine;
+    try { return await mine.text; }
+    finally { setTimeout(() => { if (this._catalogRead === mine) this._catalogRead = null; }, 0); }
+  }
+  // 插件自己要整份目录数据时（状态文案登记表、设置页「还没下到的附件」、空闲预热）走这里：
+  // 和页面库同一份缓存（catalogCache）、同一条读盘（_catalogReadText），不另读、另解析一遍。返回解析好的对象；读不到 / 解析不了就抛。
+  async loadCatalogData() {
+    const adapter = this.app.vault.adapter;
+    const file = this.archivePath('catalog-data.json');
+    const root = this.lbRoot || '';
+    let v = null;
+    try { const st = typeof adapter.stat === 'function' ? await adapter.stat(file) : null; v = st && st.mtime ? `${st.mtime}:${st.size}` : null; } catch { v = null; }
+    const hit = () => { const c = this.catalogCache; return c && v && c.version === v && c.root === root && c.data ? c.data : null; };
+    if (hit()) return hit();
+    const raw = v ? await this._catalogReadText({ file, version: v }) : await adapter.read(file);
+    if (hit()) return hit();   // 等读盘的时候页面已经解析好了同一版本：用它的
+    const data = JSON.parse(raw);
+    if (v && !this.unloading) this.catalogCache = { version: v, root, data };
+    return data;
+  }
+  // 空闲预热（issue 2）：界面出来几秒后、手上没事时，把目录页一打开就要等的两样先备好——
+  // 编译好的页面脚本（catalog-page.js，几百 KB）和解析好的目录数据（几 MB）。之后第一次打开目录 / 问收藏不用再等读盘和解析。
+  // 不是启动必须做的事，所以排在 afterStartupIdle 里；只为最近真打开过目录页的库做（本机记号 lb-catalog-opened，两周内）；
+  // 页面已经自己读过、手机上、归档目录冲突时都不做。返回做了什么（给测试 / 基准看）。
+  async prewarmCatalog() {
+    if (this.unloading || this.mobileMode || this.layoutConflict) return 'skip';
+    const last = Number(this._localGet(CATALOG_OPENED_KEY)) || 0;
+    if (!(last > 0 && Date.now() - last < CATALOG_PREWARM_RECENT_MS)) return 'not-used-lately';
+    this.bootMark('prewarm:start');
+    let did = 'warm';
+    try {
+      if (!(this.catalogCache && this.catalogCache.data)) { await this.loadCatalogData(); did = 'done'; }
+      if (this.unloading) return 'skip';
+      // 页面脚本：走 page-host 的同一个载入核心、同一份按版本的编译缓存，页面真打开时直接复用
+      await this.pageHost?.prewarm?.(this.lbRoot || '', 'catalog-page.js');
+    } catch (e) { this.bootMark('prewarm:failed'); return 'failed'; }
+    this.bootMark('prewarm:done');
+    return did;
+  }
+  // page-host 每跑完一张「要整份目录数据」的页报一次：这次跑的过程中页面库有没有来取过（calledBefore = 跑之前的 _catalogReadCalls）、
+  // 跑之前手上有没有解析好的数据（有的话页面走缓存，不来取也说明不了什么）。来取过 → 记下「这张页是新页面库」；
+  // 手上没数据却没来取 → 旧页面库，把证据抹掉（脚本被换回旧版时自己纠正）。
+  catalogNotePage({ script, calledBefore = 0, hadData = false } = {}) {
+    if (!script || this.mobileMode) return null;
+    // 这次启动里第一次真打开目录 / 问收藏：记个时间（下次启动的空闲预热只为最近用过目录页的库做）
+    if (!this._catalogOpenedNoted) { this._catalogOpenedNoted = true; this._localSet(CATALOG_OPENED_KEY, Date.now()); }
+    const ev = this._catalogLibEvidence();
+    const called = (this._catalogReadCalls || 0) > calledBefore;
+    if (called && !ev[script]) { ev[script] = 1; this._localSet(CATALOG_LIB_KEY, ev); return true; }
+    if (!called && !hadData && ev[script]) { delete ev[script]; this._localSet(CATALOG_LIB_KEY, ev); return false; }
+    return null;
+  }
+  _catalogLibEvidence() {
+    if (!this._catalogLibEv) { const v = this._localGet(CATALOG_LIB_KEY); this._catalogLibEv = v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+    return this._catalogLibEv;
+  }
+  // 只在这台机器、这个库里有用的小记号（不进 data.json，不跟着同步走）：优先用 Obsidian 的按库 localStorage，老版本退回浏览器的
+  _localGet(key) {
+    try {
+      if (typeof this.app?.loadLocalStorage === 'function') return this.app.loadLocalStorage(key);
+      if (typeof localStorage !== 'undefined' && localStorage) { const raw = localStorage.getItem(`${this.app?.appId || ''}-${key}`); return raw ? JSON.parse(raw) : null; }
+    } catch {}
+    return null;
+  }
+  _localSet(key, value) {
+    try {
+      if (typeof this.app?.saveLocalStorage === 'function') { this.app.saveLocalStorage(key, value); return true; }
+      if (typeof localStorage !== 'undefined' && localStorage) { localStorage.setItem(`${this.app?.appId || ''}-${key}`, JSON.stringify(value)); return true; }
+    } catch {}
+    return false;
+  }
+  // 目录落后于库（同步被打断 / 别处导入过）时补建一次。「落后」= 归档目录里有 catalog-dirty.json（后端 catalog.mark_dirty 写、建完删）：
+  // 没有这个记号就不起 Python（后端的 catalog --if-dirty 这时也只会回一句「已是最新」）；查不了记号时照旧交给后端判断。
+  // 返回 'clean'（没记号，没起进程）/ 'spawned'。
+  async rebuildCatalogIfDirty() {
+    let dirty = true;
+    try { dirty = !!(await this.app.vault.adapter.exists(this.archivePath('catalog-dirty.json'))); } catch { dirty = true; }
+    if (!dirty) return 'clean';
+    await this.spawnPy(['-m', 'link_brain', 'catalog', '--if-dirty']);
+    return 'spawned';
   }
 
   // 1127：启动期如果 Obsidian 遮罩导致预览视图在 r.el.empty() 后提前退出渲染，这里在布局就绪与切换标签页时巡检补画。
@@ -1301,7 +1503,7 @@ class LinkBrainActions extends Plugin {
       const next = mergeSettings(raw);
       for (const k of Object.keys(mine)) next[k] = mine[k];
       refreshInPlace(this.settings, next);
-      await this.remoteUI?.attach?.(); this.app?.workspace?.trigger?.('link-brain:settings');
+      await this.remoteUI?.attach?.(raw); this.app?.workspace?.trigger?.('link-brain:settings');   // 刚读到的这份就是磁盘最新，不再读一遍
     } catch (e) { console.error('[lb] 外部改了设置，重读失败', e); }
   }
   // 1008：setup.selected 是列表、还没对齐过 → 已配好的 textAI / summaryAI 勾上 ai_text、visionAI 勾上 ai_vision。返回有没有改动。
@@ -2144,7 +2346,8 @@ class LinkBrainActions extends Plugin {
     const cached = this.catalogCache?.data?.state_registry;
     if (cached) return cached;
     if (!this.registryCache) this.registryCache = (async () => {
-      try { return JSON.parse(await this.app.vault.adapter.read(this.archivePath('catalog-data.json'))).state_registry || {}; }
+      // issue 2：以前为了这 8 KB 把几 MB 的目录数据另读、另解析一遍再扔掉；现在走和页面同一份缓存
+      try { return (await this.loadCatalogData()).state_registry || {}; }
       catch { return {}; }
     })();
     return this.registryCache;
@@ -2943,8 +3146,9 @@ class LinkBrainActions extends Plugin {
       if (!this.unloading) this.ensureOpenPagesRendered().catch(() => {});
     }));
     this.onloadMs = Date.now() - started;
+    this.bootMark('onload:end');
   }
-  onunload(){for(const t of this.layoutRecheckTimers||[])clearTimeout(t);this.layoutRecheckTimers=null;if(this.mobileMode){this.unloading=true;try{this.pageHost?.detach?.();}catch{}try{this.mobileStyleEl?.remove();}catch{}return;}this.unloading=true;if(this.syncTick)clearInterval(this.syncTick);clearTimeout(this.capsTimer);clearTimeout(this.onboardTimer);clearTimeout(this.freshTimer);this.catalogCache=null;
+  onunload(){for(const t of this.layoutRecheckTimers||[])clearTimeout(t);this.layoutRecheckTimers=null;if(this.mobileMode){this.unloading=true;try{this.pageHost?.detach?.();}catch{}try{this.mobileStyleEl?.remove();}catch{}return;}this.unloading=true;if(this.syncTick)clearInterval(this.syncTick);clearTimeout(this.capsTimer);clearTimeout(this.onboardTimer);clearTimeout(this.freshTimer);this.catalogCache=null;this._catalogRead=null;
     if(this._stopTaskWatch){try{this._stopTaskWatch();}catch{}this._stopTaskWatch=null;}
     for(const k of ['noteActions','noteTools','imageActions','playerUI','indexUI','pageHost','hiddenMedia','dataWatcher','agentView']){try{this[k]?.detach?.();}catch(e){console.error('[lb] '+k+' 卸载出错',e);}}   // 批次 D 地基：四个挂载点 + 10-10 索引树 + 1202 隐藏媒体与轮询器 / 机读版视图
     // 1102：互斥长任务（一键装好 / 同步）的子进程**不杀**——它自己把进度落盘（setup-run.json、同步记录），
@@ -4441,6 +4645,7 @@ class LinkBrainSettingTab extends PluginSettingTab {
   }
 }
 
+lbBootMark("main.js:evaluated");
 module.exports = LinkBrainActions;
 module.exports.noteCssText = noteCssText;
 // 1102 单文件：main.js 由 esbuild 打包后顶层名字不再是 vm 上下文的全局，node 单测要用的一律从导出取
