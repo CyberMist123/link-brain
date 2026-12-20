@@ -461,6 +461,13 @@ var require_page_host = __commonJS({
           }
           live.clear();
         },
+        // 空闲预热（issue 2，plugin.prewarmCatalog）：把一张页的脚本先读好、编译好，放进和真打开时同一份按版本的缓存；不画任何东西
+        async prewarm(folder, script) {
+          if (!SCRIPT_RE.test(String(script || ""))) return false;
+          const found = await locate(String(folder || ""));
+          const page = await lbLoadPage(app, String(folder || ""), script, [], found.loc);
+          return !!page.run;
+        },
         // 别处（重建目录之后、设置里换了东西）要页面立刻重跑：和 Dataview 的 refresh-views 一样
         refreshAll() {
           for (const entry of [...live]) {
@@ -10209,7 +10216,7 @@ var require_settings_v6 = __commonJS({
           }).then((r) => r.controlEl.createSpan({ cls: "lb-unit", text: "分钟" }));
           tab.link(row(att, tab, "还没下到的附件", "自动下不来的附件，在这里一篇一篇手动补。"), "查看", async () => {
             try {
-              const data = plugin.catalogCache?.data || JSON.parse(await plugin.app.vault.adapter.read(arcPath("catalog-data.json")));
+              const data = plugin.catalogCache?.data || (typeof plugin.loadCatalogData === "function" ? await plugin.loadCatalogData() : JSON.parse(await plugin.app.vault.adapter.read(arcPath("catalog-data.json"))));
               plugin.openAttachments(data.items.filter((it) => it.attachment === "待补"));
             } catch (e) {
               plugin.notify("这一块暂时读不到：" + e.message, { kind: "error" });
@@ -16334,6 +16341,9 @@ var STARTUP_IDLE_MS = 3e3;
 var STARTUP_IDLE_TIMEOUT_MS = 5e3;
 var CATALOG_PREFETCH_HOLD_MS = 4e3;
 var CATALOG_LIB_KEY = "lb-catalog-read";
+var CATALOG_OPENED_KEY = "lb-catalog-opened";
+var CATALOG_PREWARM_RECENT_MS = 14 * 24 * 3600 * 1e3;
+var CATALOG_PREWARM_DELAY_MS = 4e3;
 var obsidian = require("obsidian");
 var { Plugin, Notice: Notice2, TFile, Modal, PluginSettingTab, Setting, requestUrl } = obsidian;
 function lazyNodeModule(name) {
@@ -17597,6 +17607,7 @@ var LinkBrainActions = class extends Plugin {
         });
       }, 2e4);
     });
+    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => this.afterStartupIdle(() => this.prewarmCatalog(), CATALOG_PREWARM_DELAY_MS));
     this.addCommand({ id: "search-collections", name: "搜索收藏", callback: async () => {
       this.focusCatalogSearch = true;
       await this.openLibraryPage("catalog");
@@ -17761,8 +17772,12 @@ var LinkBrainActions = class extends Plugin {
     });
     return true;
   }
-  async catalogRead({ file, version } = {}) {
+  // 页面库来取走这个入口（记一次数，catalogNotePage 靠它认「这张页用的是新页面库」）；插件自己要用走 _catalogReadText，不记数
+  catalogRead(req) {
     this._catalogReadCalls = (this._catalogReadCalls || 0) + 1;
+    return this._catalogReadText(req);
+  }
+  async _catalogReadText({ file, version } = {}) {
     const adapter = this.app.vault.adapter;
     const rec = this._catalogRead;
     if (rec && rec.file === file) {
@@ -17790,11 +17805,63 @@ var LinkBrainActions = class extends Plugin {
       }, 0);
     }
   }
+  // 插件自己要整份目录数据时（状态文案登记表、设置页「还没下到的附件」、空闲预热）走这里：
+  // 和页面库同一份缓存（catalogCache）、同一条读盘（_catalogReadText），不另读、另解析一遍。返回解析好的对象；读不到 / 解析不了就抛。
+  async loadCatalogData() {
+    const adapter = this.app.vault.adapter;
+    const file = this.archivePath("catalog-data.json");
+    const root = this.lbRoot || "";
+    let v = null;
+    try {
+      const st = typeof adapter.stat === "function" ? await adapter.stat(file) : null;
+      v = st && st.mtime ? `${st.mtime}:${st.size}` : null;
+    } catch {
+      v = null;
+    }
+    const hit = () => {
+      const c = this.catalogCache;
+      return c && v && c.version === v && c.root === root && c.data ? c.data : null;
+    };
+    if (hit()) return hit();
+    const raw = v ? await this._catalogReadText({ file, version: v }) : await adapter.read(file);
+    if (hit()) return hit();
+    const data = JSON.parse(raw);
+    if (v && !this.unloading) this.catalogCache = { version: v, root, data };
+    return data;
+  }
+  // 空闲预热（issue 2）：界面出来几秒后、手上没事时，把目录页一打开就要等的两样先备好——
+  // 编译好的页面脚本（catalog-page.js，几百 KB）和解析好的目录数据（几 MB）。之后第一次打开目录 / 问收藏不用再等读盘和解析。
+  // 不是启动必须做的事，所以排在 afterStartupIdle 里；只为最近真打开过目录页的库做（本机记号 lb-catalog-opened，两周内）；
+  // 页面已经自己读过、手机上、归档目录冲突时都不做。返回做了什么（给测试 / 基准看）。
+  async prewarmCatalog() {
+    if (this.unloading || this.mobileMode || this.layoutConflict) return "skip";
+    const last = Number(this._localGet(CATALOG_OPENED_KEY)) || 0;
+    if (!(last > 0 && Date.now() - last < CATALOG_PREWARM_RECENT_MS)) return "not-used-lately";
+    this.bootMark("prewarm:start");
+    let did = "warm";
+    try {
+      if (!(this.catalogCache && this.catalogCache.data)) {
+        await this.loadCatalogData();
+        did = "done";
+      }
+      if (this.unloading) return "skip";
+      await this.pageHost?.prewarm?.(this.lbRoot || "", "catalog-page.js");
+    } catch (e) {
+      this.bootMark("prewarm:failed");
+      return "failed";
+    }
+    this.bootMark("prewarm:done");
+    return did;
+  }
   // page-host 每跑完一张「要整份目录数据」的页报一次：这次跑的过程中页面库有没有来取过（calledBefore = 跑之前的 _catalogReadCalls）、
   // 跑之前手上有没有解析好的数据（有的话页面走缓存，不来取也说明不了什么）。来取过 → 记下「这张页是新页面库」；
   // 手上没数据却没来取 → 旧页面库，把证据抹掉（脚本被换回旧版时自己纠正）。
   catalogNotePage({ script, calledBefore = 0, hadData = false } = {}) {
     if (!script || this.mobileMode) return null;
+    if (!this._catalogOpenedNoted) {
+      this._catalogOpenedNoted = true;
+      this._localSet(CATALOG_OPENED_KEY, Date.now());
+    }
     const ev = this._catalogLibEvidence();
     const called = (this._catalogReadCalls || 0) > calledBefore;
     if (called && !ev[script]) {
@@ -19263,7 +19330,7 @@ var LinkBrainActions = class extends Plugin {
     if (cached) return cached;
     if (!this.registryCache) this.registryCache = (async () => {
       try {
-        return JSON.parse(await this.app.vault.adapter.read(this.archivePath("catalog-data.json"))).state_registry || {};
+        return (await this.loadCatalogData()).state_registry || {};
       } catch {
         return {};
       }

@@ -147,7 +147,7 @@ async function childMain(cfg) {
   res.evalMs = round(now() - t, 2);
   const Plugin = ctx.module.exports;
 
-  const localStore = cfg.firstLaunch ? {} : { 'lb-catalog-read': JSON.stringify({ 'catalog-page.js': 1, 'chat-page.js': 1 }) };
+  const localStore = cfg.firstLaunch ? {} : { 'lb-catalog-read': JSON.stringify({ 'catalog-page.js': 1, 'chat-page.js': 1 }), 'lb-catalog-opened': JSON.stringify(Date.now() - 3600000) };
   const ws = makeWorkspace();
   const layoutCbs = [];
   ws.layoutReady = false;

@@ -5,6 +5,8 @@
 //      等空闲时才记；启动 20 秒后的目录补建先看有没有 catalog-dirty.json，没有就不起 Python；开库时给每个文件发的 create 不触发页面重跑。
 //   3) 目录数据只读一遍：page-host 读页面脚本的同时先把 catalog-data.json 读起来，页面库来取同一份；两张页同时开只读一次、只解析一次；
 //      只为认出来用新页面库的页面脚本预取（旧页面脚本不白读）；预取之后文件又变了就重读；仓根只找一次（布局变了 / 读不到脚本时重找）。
+//   4) 空闲预热：最近用过目录页的库，界面出来几秒后把目录页的脚本和数据备好，真打开时不再读盘 / 解析；没用过 / 手机上不做。
+//      插件自己要目录数据（状态文案登记表）走同一份缓存，不另读一遍。
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -382,6 +384,84 @@ test('仓根只找一次：同一目录的块再跑不再问盘；布局变了 /
     const miss = await S.openBlock('no-such-page.js', 'Web/Xiaohongshu/b.md');
     assert.ok(miss && miss.lastError, '读不到照旧记在 lastError');
     assert.equal(S.io.exists.length, n + 6, '只重找一次');
+  } finally { S.cleanup(); }
+});
+
+test('空闲预热：最近用过目录页 → 界面出来后把脚本和数据备好，真打开时一次盘都不再读', async () => {
+  const local = { ...KNOWN, 'lb-catalog-opened': Date.now() - 3600 * 1000 };
+  const S = boot({ local, files: { '_archive/catalog-data.json': DATA(30), '_archive/catalog-page.js': dataPage('catalog'), '目录.md': '' } });
+  try {
+    await S.p.onload();
+    assert.equal(reads(S, /catalog-(data\.json|page\.js)$/), 0, 'onload 不读目录数据、不读页面脚本');
+    S.layoutReady();
+    await tick(30);
+    assert.equal(reads(S, /catalog-(data\.json|page\.js)$/), 0, '布局就绪那一刻也不读：排在 4 秒后的空闲时段');
+    assert.ok(S.deferred.some(d => d.ms === 4000 && !d.cancelled));
+    await S.runDeferred(d => d.ms === 4000);
+    await tick(30);
+    assert.equal(S.p.catalogCache.data.items.length, 30, '数据解析好了，放在 catalogCache');
+    assert.equal(S.p.catalogCache.root, '');
+    assert.equal(reads(S, /catalog-data\.json$/), 1);
+    assert.equal(reads(S, /catalog-page\.js$/), 1, '页面脚本读好、编译好了');
+    const names = Array.from(S.p.bootTimeline().marks, m => m.name);
+    assert.ok(names.includes('prewarm:start') && names.includes('prewarm:done'));
+    const statsBefore = S.io.stat.length;
+    await S.openBlock('catalog-page.js', '目录.md');
+    assert.equal(S.ctx.__got.catalog, S.p.catalogCache.data, '页面用的就是预热好的那份');
+    assert.equal(reads(S, /catalog-data\.json$/), 1, '打开目录：不再读数据');
+    assert.equal(reads(S, /catalog-page\.js$/), 1, '也不再读、不再编译脚本');
+    assert.equal(S.ctx.__dataParses, 1, '只解析过一次');
+    assert.ok(S.io.stat.length - statsBefore <= 2, '只核对两个版本（脚本、数据）');
+    assert.equal(await S.p.prewarmCatalog(), 'warm', '已经备好：再调什么都不读');
+    assert.equal(reads(S, /catalog-(data\.json|page\.js)$/), 2);
+  } finally { S.cleanup(); }
+});
+
+test('空闲预热的边界：没用过目录页的库不做；打开过才记时间；数据不在不炸', async () => {
+  const S = boot({ files: { '_archive/catalog-data.json': DATA(3), '_archive/catalog-page.js': dataPage('catalog'), '目录.md': '' } });
+  try {
+    await S.p.onload();
+    S.layoutReady();
+    await S.runDeferred(d => d.ms === 4000);
+    assert.equal(S.p.catalogCache, undefined, '最近没打开过目录页：不预热');
+    assert.equal(reads(S, /catalog-(data\.json|page\.js)$/), 0);
+    assert.equal(await S.p.prewarmCatalog(), 'not-used-lately');
+    await S.openBlock('catalog-page.js', '目录.md');
+    assert.ok(Date.now() - S.localGet('lb-catalog-opened') < 5000, '真打开了一次：记下时间，下次启动才预热');
+    // 两周前打开的不算最近
+    const T = boot({ local: { 'lb-catalog-opened': Date.now() - 15 * 24 * 3600 * 1000 }, files: { '_archive/catalog-data.json': DATA(3) } });
+    try { await T.p.onload(); assert.equal(await T.p.prewarmCatalog(), 'not-used-lately'); } finally { T.cleanup(); }
+    // 记号在、数据却不在（库被清空）：不炸，记一个失败的点
+    const U = boot({ local: { 'lb-catalog-opened': Date.now() } });
+    try {
+      await U.p.onload();
+      assert.equal(await U.p.prewarmCatalog(), 'failed');
+      assert.ok(Array.from(U.p.bootTimeline().marks, m => m.name).includes('prewarm:failed'));
+      U.p.unloading = true;
+      assert.equal(await U.p.prewarmCatalog(), 'skip');
+    } finally { U.cleanup(); }
+  } finally { S.cleanup(); }
+});
+
+test('插件自己要目录数据：状态文案登记表走同一份缓存，不另读另解析', async () => {
+  const withReg = JSON.stringify({ schema: 1, built_at: '2026-12-20T00:00:00+11:00', items: [{ id: 'xhs-1', title: '一' }], state_registry: { 'NEEDS_HUMAN.X': { label: '要人处理' } } });
+  const S = boot({ files: { '_archive/catalog-data.json': withReg, '_archive/catalog-page.js': dataPage('catalog'), '目录.md': '' } });
+  try {
+    await S.p.onload();
+    S.layoutReady();
+    const reg = await S.p.stateRegistry();
+    assert.equal(reg['NEEDS_HUMAN.X'].label, '要人处理');
+    assert.equal(reads(S, /catalog-data\.json$/), 1);
+    assert.equal(S.p.catalogCache.data.items.length, 1, '读到的整份留在 catalogCache，不扔');
+    await S.p.stateRegistry();
+    await S.openBlock('catalog-page.js', '目录.md');
+    assert.equal(S.ctx.__got.catalog, S.p.catalogCache.data, '随后打开目录页：用同一份');
+    assert.equal(reads(S, /catalog-data\.json$/), 1, '全程只读一次');
+    assert.equal(S.ctx.__dataParses, 1, '只解析一次');
+    assert.equal((await S.p.loadCatalogData()).items.length, 1);
+    // 数据不在：登记表给空对象，不抛
+    const T = boot();
+    try { await T.p.onload(); assert.deepEqual({ ...(await T.p.stateRegistry()) }, {}); await assert.rejects(T.p.loadCatalogData()); } finally { T.cleanup(); }
   } finally { S.cleanup(); }
 });
 

@@ -959,7 +959,7 @@ module.exports = function (obsidian, plugin) {
         help: '你手动下载附件时，在下载文件夹里等文件出现多久。' }).then(r => r.controlEl.createSpan({ cls: 'lb-unit', text: '分钟' }));
       tab.link(row(att, tab, '还没下到的附件', '自动下不来的附件，在这里一篇一篇手动补。'), '查看', async () => {
         try {
-          const data = plugin.catalogCache?.data || JSON.parse(await plugin.app.vault.adapter.read(arcPath('catalog-data.json')));
+          const data = plugin.catalogCache?.data || (typeof plugin.loadCatalogData === 'function' ? await plugin.loadCatalogData() : JSON.parse(await plugin.app.vault.adapter.read(arcPath('catalog-data.json'))));
           plugin.openAttachments(data.items.filter(it => it.attachment === '待补'));
         } catch (e) { plugin.notify('这一块暂时读不到：' + e.message, { kind: 'error' }); }
       }, '列出还没下到附件的笔记');

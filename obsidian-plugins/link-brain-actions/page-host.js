@@ -367,6 +367,13 @@ module.exports = function pageHost(obsidian, plugin) {
       for (const entry of [...live]) { try { entry.child.unload(); } catch {} }
       live.clear();
     },
+    // 空闲预热（issue 2，plugin.prewarmCatalog）：把一张页的脚本先读好、编译好，放进和真打开时同一份按版本的缓存；不画任何东西
+    async prewarm(folder, script) {
+      if (!SCRIPT_RE.test(String(script || ''))) return false;
+      const found = await locate(String(folder || ''));
+      const page = await lbLoadPage(app, String(folder || ''), script, [], found.loc);
+      return !!page.run;
+    },
     // 别处（重建目录之后、设置里换了东西）要页面立刻重跑：和 Dataview 的 refresh-views 一样
     refreshAll() { for (const entry of [...live]) { try { if (entry.el.isConnected) entry.rerun(); } catch {} } },
   };
