@@ -51,8 +51,9 @@ async function lbLoadPage(app, folder, script, names) {
   if (ver && cache[key] && cache[key].ver === ver) return { root, archiveDir, trashDir, layout, file, ver, run: cache[key].fn, error: null };
   try {
     const code = await app.vault.adapter.read(file);
-    // 脚本里有顶层 await / return，必须用 AsyncFunction 构造
-    const fn = new (Object.getPrototypeOf(async function () {}).constructor)(...params, code);
+    // 脚本里有顶层 await / return，必须用 AsyncFunction 构造。末尾的 sourceURL 给这段匿名代码一个名字：
+    // 报错堆栈和 CPU profile 里能认出是哪张页的脚本（issue 2 量「时间花在谁身上」要按脚本归类）
+    const fn = new (Object.getPrototypeOf(async function () {}).constructor)(...params, code + "\n//# sourceURL=lb-page/" + script);
     if (ver) cache[key] = { ver, fn };
     return { root, archiveDir, trashDir, layout, file, ver, run: fn, error: null };
   } catch (e) { return { root, archiveDir, trashDir, layout, file, ver, run: null, error: e }; }

@@ -69,7 +69,7 @@ var require_page_host = __commonJS({
       try {
         const code = await app.vault.adapter.read(file);
         const fn = new (Object.getPrototypeOf(async function() {
-        })).constructor(...params, code);
+        })).constructor(...params, code + "\n//# sourceURL=lb-page/" + script);
         if (ver) cache[key] = { ver, fn };
         return { root, archiveDir, trashDir, layout, file, ver, run: fn, error: null };
       } catch (e) {
@@ -122,6 +122,12 @@ var require_page_host = __commonJS({
       const app = plugin.app;
       const live = /* @__PURE__ */ new Set();
       let attached = false;
+      const mark = (name) => {
+        try {
+          if (plugin && typeof plugin.bootMarkOnce === "function") plugin.bootMarkOnce(name);
+        } catch {
+        }
+      };
       function failBox(el, text) {
         try {
           const doc = el.ownerDocument || document;
@@ -192,7 +198,9 @@ var require_page_host = __commonJS({
         if (entry.alive === false) return false;
         const names = Object.keys(block.params);
         const envNames = Object.keys(env || {}).filter((k) => !RESERVED.has(k) && !(k in block.params));
+        mark("page:block:" + block.script);
         const page = await lbLoadPage(app, folderOf(sourcePath), block.script, names.concat(envNames));
+        mark("page:loaded:" + block.script);
         entry.file = page.file;
         if (entry.alive === false) return false;
         if (requireLive && !el.isConnected) return false;
@@ -215,6 +223,7 @@ var require_page_host = __commonJS({
         dv.__lbLayout = page.layout;
         try {
           await page.run(dv, app, ...values);
+          mark("page:ran:" + block.script);
           entry.ver = page.ver;
           entry.lastError = null;
           return true;
@@ -16252,6 +16261,24 @@ var require_agent_view = __commonJS({
 });
 
 // obsidian-plugins/link-brain-actions/main.src.js
+var LB_BOOT_MAX = 120;
+function lbBootNow() {
+  try {
+    if (typeof performance !== "undefined" && performance && typeof performance.now === "function") return performance.now();
+  } catch {
+  }
+  return Date.now();
+}
+var LB_BOOT = { evalAt: lbBootNow(), marks: [], seen: /* @__PURE__ */ new Set() };
+function lbBootMark(name, extra) {
+  if (LB_BOOT.marks.length >= LB_BOOT_MAX) return null;
+  const m = { name: String(name), at: Math.round(lbBootNow() * 10) / 10 };
+  if (extra !== void 0) m.extra = extra;
+  LB_BOOT.marks.push(m);
+  LB_BOOT.seen.add(m.name);
+  return m;
+}
+lbBootMark("main.js:eval");
 var obsidian = require("obsidian");
 var { Plugin, Notice: Notice2, TFile, Modal, PluginSettingTab, Setting, requestUrl } = obsidian;
 function lazyNodeModule(name) {
@@ -17357,6 +17384,11 @@ var TAB_ALIAS = {
 var LinkBrainActions = class extends Plugin {
   async onload() {
     const started = Date.now();
+    this.bootMark("onload:start");
+    try {
+      this.app?.workspace?.onLayoutReady?.(() => this.bootMark("layout-ready"));
+    } catch {
+    }
     if (this.app && this.app.isMobile) return this.onloadMobile(started);
     this.running = null;
     this.importing = false;
@@ -17388,6 +17420,7 @@ var LinkBrainActions = class extends Plugin {
         this.snapDisk(raw);
         this.settings = mergeSettings(raw);
         this.watchSettingsFile();
+        this.bootMark("onload:settings");
       }
       try {
         if (await this.syncSetupSelectionWithAI()) await this.saveSettings();
@@ -17400,6 +17433,7 @@ var LinkBrainActions = class extends Plugin {
         console.error("[lb] 页面块写法没告诉后端", e);
       }
       await this.locateCollection();
+      this.bootMark("onload:located");
       try {
         if (await this.ensureFeatures()) await this.saveSettings();
       } catch (e) {
@@ -17407,6 +17441,7 @@ var LinkBrainActions = class extends Plugin {
       }
     })();
     await this._readyPromise;
+    this.bootMark("onload:ready");
     const recordDir = () => {
       try {
         this.recordObsidianDir();
@@ -17476,6 +17511,7 @@ var LinkBrainActions = class extends Plugin {
         console.error(`[lb] ${file} 没加载上`, e);
       }
     }
+    this.bootMark("onload:attached");
     this.addCommand({ id: "open-onboarding", name: "打开设置", callback: () => this.openSetupPage("overview") });
     this.settingTab = new LinkBrainSettingTab(this.app, this);
     this.addSettingTab(this.settingTab);
@@ -17563,10 +17599,37 @@ var LinkBrainActions = class extends Plugin {
     this.addRibbonIcon("library", "Link Brain：打开收藏目录", () => this.openLibraryPage("catalog"));
     this.addRibbonIcon("download", "Link Brain：导入网址（可批量）", () => this.openImportModal());
     this.onloadMs = Date.now() - started;
+    this.bootMark("onload:end");
     try {
       console.debug(`[lb] plugin onload ${this.onloadMs}ms`);
     } catch {
     }
+  }
+  // 启动时间线（issue 2，CONVENTIONS §5.8 的补充）：bootMark(name) 记一个点；bootMarkOnce 同名只记第一次（页面块每次重跑都会经过的点用它）。
+  // bootTimeline() 给验收 / tests/perf 读：{clock, origin, onloadMs, marks: [{name, at, d}]}，at = 距窗口开始加载的毫秒数
+  // （clock='performance' 时；'date' 时是时间戳，只看 d），d = 距上一个点。
+  bootMark(name, extra) {
+    return lbBootMark(name, extra);
+  }
+  bootMarkOnce(name, extra) {
+    return LB_BOOT.seen.has(String(name)) ? null : lbBootMark(name, extra);
+  }
+  bootTimeline() {
+    let clock = "date", origin = null;
+    try {
+      if (typeof performance !== "undefined" && performance && typeof performance.now === "function") {
+        clock = "performance";
+        origin = typeof performance.timeOrigin === "number" ? Math.round(performance.timeOrigin) : null;
+      }
+    } catch {
+    }
+    let prev = null;
+    const marks = LB_BOOT.marks.map((m) => {
+      const d = prev == null ? 0 : Math.round((m.at - prev) * 10) / 10;
+      prev = m.at;
+      return { ...m, d };
+    });
+    return { clock, origin, onloadMs: this.onloadMs == null ? null : this.onloadMs, marks };
   }
   // 1127：启动期如果 Obsidian 遮罩导致预览视图在 r.el.empty() 后提前退出渲染，这里在布局就绪与切换标签页时巡检补画。
   async ensureOpenPagesRendered() {
@@ -20066,6 +20129,7 @@ var LinkBrainActions = class extends Plugin {
       });
     }));
     this.onloadMs = Date.now() - started;
+    this.bootMark("onload:end");
   }
   onunload() {
     for (const t of this.layoutRecheckTimers || []) clearTimeout(t);
@@ -22220,6 +22284,7 @@ var LinkBrainSettingTab = class extends PluginSettingTab {
     }));
   }
 };
+lbBootMark("main.js:evaluated");
 module.exports = LinkBrainActions;
 module.exports.noteCssText = noteCssText;
 Object.assign(module.exports, { mergeSettings, selectKillPids, LinkBrainSettingTab, externalSyncText, ConfirmModal, cleanLinks, parseCatsText, serializeCats });

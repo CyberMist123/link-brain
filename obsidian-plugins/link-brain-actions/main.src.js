@@ -1,3 +1,21 @@
+// 启动时间线（issue 2）：从 main.js 被执行的第一行起，把「启动 → 插件就绪 → 目录首屏」各段记在同一条时间轴上。
+// 桌面 Obsidian 里用 performance.now()（= 距这个窗口开始加载的毫秒数，和 Obsidian 自己的启动在同一条轴上）；
+// 没有 performance 的环境（node 单测的 vm）退回 Date.now()。只记数，不读盘、不起定时器；最多留 LB_BOOT_MAX 条。
+const LB_BOOT_MAX = 120;
+function lbBootNow() {
+  try { if (typeof performance !== "undefined" && performance && typeof performance.now === "function") return performance.now(); } catch {}
+  return Date.now();
+}
+const LB_BOOT = { evalAt: lbBootNow(), marks: [], seen: new Set() };
+function lbBootMark(name, extra) {
+  if (LB_BOOT.marks.length >= LB_BOOT_MAX) return null;
+  const m = { name: String(name), at: Math.round(lbBootNow() * 10) / 10 };
+  if (extra !== undefined) m.extra = extra;
+  LB_BOOT.marks.push(m);
+  LB_BOOT.seen.add(m.name);
+  return m;
+}
+lbBootMark("main.js:eval");
 const obsidian = require("obsidian");
 const { Plugin, Notice, TFile, Modal, PluginSettingTab, Setting, requestUrl } = obsidian;
 // 1102 手机：Node 模块（child_process / path / fs / os / electron）手机上没有。模块一加载就引用会让整个插件在手机上起不来，
@@ -1016,6 +1034,9 @@ const TAB_ALIAS = { overview: ['overview'], general: ['overview'], status: ['ove
 class LinkBrainActions extends Plugin {
   async onload() {
     const started = Date.now();
+    this.bootMark('onload:start');
+    // 第一个登记的布局就绪回调：记下「Obsidian 界面就绪」落在时间线上的哪一刻（回调按登记顺序跑）
+    try { this.app?.workspace?.onLayoutReady?.(() => this.bootMark('layout-ready')); } catch {}
     // 1102：手机上只显示页面（同一个插件，桌面专用的部分一律不碰），见 onloadMobile
     if (this.app && this.app.isMobile) return this.onloadMobile(started);
     this.running = null;
@@ -1042,7 +1063,7 @@ class LinkBrainActions extends Plugin {
       this.taskChanged();
     };
     this._readyPromise = (async () => {
-      { const raw = await this.loadData(); this.snapDisk(raw); this.settings = mergeSettings(raw); this.watchSettingsFile(); }
+      { const raw = await this.loadData(); this.snapDisk(raw); this.settings = mergeSettings(raw); this.watchSettingsFile(); this.bootMark('onload:settings'); }
       // 1008 Owner：「开始」页选了轻量版 = 不跑 AI 概要 / 识图、也不报它们的失败（后端 providers 按 setup.selected 门禁）。
       // 老用户以前 selected 可能停在轻量版、却早已配好 key 在用——第一次升级时把已配好的 AI 组件勾回去，之后以「开始」页的选择为准。
       try { if (await this.syncSetupSelectionWithAI()) await this.saveSettings(); } catch (e) { console.error('[lb] 功能选择没对齐', e); }
@@ -1050,10 +1071,12 @@ class LinkBrainActions extends Plugin {
       // 收藏库位置 + 后端（第 5 批 B2）：收藏库可能被 junction 挂进别的库的子目录——先找库里哪层带归档目录（或首次引导选的子文件夹），
       // 再解 junction 拿真路径；它的上一级是 LWA 仓库就照旧 python -m link_brain（作者本机），否则用设置里的后端命令。
       await this.locateCollection();
+      this.bootMark('onload:located');
       // 1218：可选功能开关第一次落盘（按库里已有的东西认，之后以设置为准；后端读同一份）
       try { if (await this.ensureFeatures()) await this.saveSettings(); } catch (e) { console.error('[lb] 功能开关没定下来', e); }
     })();
     await this._readyPromise;
+    this.bootMark('onload:ready');
     // 1219：只有后台任务被拉起时才读它，等界面出来再记，不占启动时间
     const recordDir = () => { try { this.recordObsidianDir(); } catch (e) { console.error('[lb] 没记下插件所在的 Obsidian 目录', e); } };
     if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(recordDir); else recordDir();
@@ -1091,6 +1114,7 @@ class LinkBrainActions extends Plugin {
         if (r && typeof r.catch === 'function') r.catch(e => console.error(`[lb] ${file} 没挂上`, e));
       } catch (e) { console.error(`[lb] ${file} 没加载上`, e); }
     }
+    this.bootMark('onload:attached');
     // 1009：没有分步引导了——首次打开按轻量版自动装好并跑一次（home-ui firstRun），设置页顶部就是功能开关；命令 id 不变
     // 1113：先把设置页注册好，再挂启动检查——用户在「设置 → 第三方插件」里刚点启用开关时，80ms 内直接切过去，不让人干等 1.5s+
     this.addCommand({ id: 'open-onboarding', name: '打开设置', callback: () => this.openSetupPage('overview') });
@@ -1189,7 +1213,21 @@ class LinkBrainActions extends Plugin {
     this.addRibbonIcon("download", "Link Brain：导入网址（可批量）", () => this.openImportModal());
     // 体验预算「插件对 Obsidian 启动的拖慢 ≤ 0.5 秒」的量法（CONVENTIONS §5.8）
     this.onloadMs = Date.now() - started;
+    this.bootMark('onload:end');
     try { console.debug(`[lb] plugin onload ${this.onloadMs}ms`); } catch {}
+  }
+
+  // 启动时间线（issue 2，CONVENTIONS §5.8 的补充）：bootMark(name) 记一个点；bootMarkOnce 同名只记第一次（页面块每次重跑都会经过的点用它）。
+  // bootTimeline() 给验收 / tests/perf 读：{clock, origin, onloadMs, marks: [{name, at, d}]}，at = 距窗口开始加载的毫秒数
+  // （clock='performance' 时；'date' 时是时间戳，只看 d），d = 距上一个点。
+  bootMark(name, extra) { return lbBootMark(name, extra); }
+  bootMarkOnce(name, extra) { return LB_BOOT.seen.has(String(name)) ? null : lbBootMark(name, extra); }
+  bootTimeline() {
+    let clock = 'date', origin = null;
+    try { if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') { clock = 'performance'; origin = typeof performance.timeOrigin === 'number' ? Math.round(performance.timeOrigin) : null; } } catch {}
+    let prev = null;
+    const marks = LB_BOOT.marks.map(m => { const d = prev == null ? 0 : Math.round((m.at - prev) * 10) / 10; prev = m.at; return { ...m, d }; });
+    return { clock, origin, onloadMs: this.onloadMs == null ? null : this.onloadMs, marks };
   }
 
   // 1127：启动期如果 Obsidian 遮罩导致预览视图在 r.el.empty() 后提前退出渲染，这里在布局就绪与切换标签页时巡检补画。
@@ -2943,6 +2981,7 @@ class LinkBrainActions extends Plugin {
       if (!this.unloading) this.ensureOpenPagesRendered().catch(() => {});
     }));
     this.onloadMs = Date.now() - started;
+    this.bootMark('onload:end');
   }
   onunload(){for(const t of this.layoutRecheckTimers||[])clearTimeout(t);this.layoutRecheckTimers=null;if(this.mobileMode){this.unloading=true;try{this.pageHost?.detach?.();}catch{}try{this.mobileStyleEl?.remove();}catch{}return;}this.unloading=true;if(this.syncTick)clearInterval(this.syncTick);clearTimeout(this.capsTimer);clearTimeout(this.onboardTimer);clearTimeout(this.freshTimer);this.catalogCache=null;
     if(this._stopTaskWatch){try{this._stopTaskWatch();}catch{}this._stopTaskWatch=null;}
@@ -4441,6 +4480,7 @@ class LinkBrainSettingTab extends PluginSettingTab {
   }
 }
 
+lbBootMark("main.js:evaluated");
 module.exports = LinkBrainActions;
 module.exports.noteCssText = noteCssText;
 // 1102 单文件：main.js 由 esbuild 打包后顶层名字不再是 vm 上下文的全局，node 单测要用的一律从导出取

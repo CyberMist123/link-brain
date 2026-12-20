@@ -70,8 +70,9 @@ async function lbLoadPage(app, folder, script, names) {
   if (ver && cache[key] && cache[key].ver === ver) return { root, archiveDir, trashDir, layout, file, ver, run: cache[key].fn, error: null };
   try {
     const code = await app.vault.adapter.read(file);
-    // 脚本里有顶层 await / return，必须用 AsyncFunction 构造
-    const fn = new (Object.getPrototypeOf(async function () {}).constructor)(...params, code);
+    // 脚本里有顶层 await / return，必须用 AsyncFunction 构造。末尾的 sourceURL 给这段匿名代码一个名字：
+    // 报错堆栈和 CPU profile 里能认出是哪张页的脚本（issue 2 量「时间花在谁身上」要按脚本归类）
+    const fn = new (Object.getPrototypeOf(async function () {}).constructor)(...params, code + "\n//# sourceURL=lb-page/" + script);
     if (ver) cache[key] = { ver, fn };
     return { root, archiveDir, trashDir, layout, file, ver, run: fn, error: null };
   } catch (e) { return { root, archiveDir, trashDir, layout, file, ver, run: null, error: e }; }
@@ -110,6 +111,8 @@ module.exports = function pageHost(obsidian, plugin) {
   const app = plugin.app;
   const live = new Set();   // 正在显示的块（插件卸载时逐个卸掉）
   let attached = false;
+  // 启动时间线（issue 2）：每个页面脚本第一次「开始处理 / 脚本就绪 / 跑完」各记一个点（之后的重跑不再记）
+  const mark = name => { try { if (plugin && typeof plugin.bootMarkOnce === 'function') plugin.bootMarkOnce(name); } catch {} };
 
   // 页面出错时的提示框：只占这一块，不往外抛（Obsidian 渲染这一段的其余内容照常）
   function failBox(el, text) {
@@ -168,7 +171,9 @@ module.exports = function pageHost(obsidian, plugin) {
     if (entry.alive === false) return false;
     const names = Object.keys(block.params);
     const envNames = Object.keys(env || {}).filter(k => !RESERVED.has(k) && !(k in block.params));
+    mark('page:block:' + block.script);
     const page = await lbLoadPage(app, folderOf(sourcePath), block.script, names.concat(envNames));
+    mark('page:loaded:' + block.script);
     entry.file = page.file;   // 1217：这一块用的是哪份脚本（checkCode 比对版本）；版本等跑成功了才记（GPT 审查 #2：失败要能重试）
     if (entry.alive === false) return false;   // 读脚本期间这一块被卸载了：不再跑（GPT 审查 #7）
     if (requireLive && !el.isConnected) return false;   // 读脚本期间容器被摘掉了：不跑（失败记录、版本都不动，下次检查照样重试）
@@ -192,6 +197,7 @@ module.exports = function pageHost(obsidian, plugin) {
     dv.__lbLayout = page.layout;
     try {
       await page.run(dv, app, ...values);
+      mark('page:ran:' + block.script);
       entry.ver = page.ver; entry.lastError = null;   // 1217（GPT 三审 #1）：跑成功才清失败记录、推进版本；中途退出保留原状态
       return true;
     } catch (e) {
