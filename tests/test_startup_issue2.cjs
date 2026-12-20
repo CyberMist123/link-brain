@@ -1,6 +1,8 @@
 // issue 2（Obsidian 启动和页面首次打开）：插件侧的启动行为，用打好的 main.js 在假 Obsidian 里跑一遍冷启动来锁。
 //   1) 启动时间线：main.js 执行 → onload 各段 → 布局就绪 → 页面脚本，各记一个点、顺序对、同一页面脚本只记第一次；
 //      页面脚本带名字（lb-page/<脚本>），报错堆栈里认得出是哪张页。
+//   2) 启动时只做必须做的：onload 只读一次 data.json（remote 段照样挂上）；布局就绪的回调里不同步读写 ~/.link-brain/config.json，
+//      等空闲时才记；启动 20 秒后的目录补建先看有没有 catalog-dirty.json，没有就不起 Python；开库时给每个文件发的 create 不触发页面重跑。
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -54,12 +56,15 @@ function boot({ files = {}, settings = null, idle = false } = {}) {
   vm.runInContext(fs.readFileSync(MAIN_JS, 'utf8'), ctx, { filename: 'main.js' });
   const Plugin = ctx.module.exports;
   const ws = makeWorkspace();
+  const vaultOn = {};   // vault 事件的监听（用例用 vaultEmit 发）
+  const vaultEmit = (ev, file) => { for (const fn of [...(vaultOn[ev] || [])]) fn(file); };
   const layoutCbs = [];
   ws.layoutReady = false;
   ws.onLayoutReady = cb => { if (ws.layoutReady === true) cb(); else layoutCbs.push(cb); };
   const app = {
     workspace: ws,
-    vault: { configDir: '.obsidian', adapter, on: () => ({}), offref() {}, getAbstractFileByPath: () => null, getMarkdownFiles: () => [], cachedRead: async () => '' },
+    vault: { configDir: '.obsidian', adapter, on: (ev, fn) => { (vaultOn[ev] = vaultOn[ev] || []).push(fn); return { ev, fn }; }, offref(ref) { if (ref && vaultOn[ref.ev]) vaultOn[ref.ev] = vaultOn[ref.ev].filter(f => f !== ref.fn); },
+      getAbstractFileByPath: () => null, getMarkdownFiles: () => [], cachedRead: async () => '' },
     metadataCache: { getFileCache: () => null, getCache: () => null, on: () => ({}), offref() {} },
     plugins: { manifests: {}, enabledPlugins: new Set(), plugins: {} },
   };
@@ -77,7 +82,7 @@ function boot({ files = {}, settings = null, idle = false } = {}) {
   const owner = new obs.Component(); owner.load();
   const openBlock = (source, sourcePath) => p.pageHost.process(source, dom.document.body.createEl('div', { cls: 'block-language-lb-page' }), { sourcePath, addChild: c => owner.addChild(c) });
   const cleanup = () => { try { p.unloading = true; p.onunload(); } catch {} fs.rmSync(vault, { recursive: true, force: true }); };
-  return { vault, home, dom, obs, ctx, Plugin, p, app, ws, io, counts, py, deferred, required, errors, write, layoutReady, runDeferred, openBlock, cleanup };
+  return { vault, home, dom, obs, ctx, Plugin, p, app, ws, io, counts, py, deferred, required, errors, write, layoutReady, runDeferred, openBlock, cleanup, vaultEmit };
 }
 
 const tests = [];
@@ -119,6 +124,104 @@ test('页面脚本带名字：报错堆栈里是 lb-page/<脚本>', async () => 
     const entry = await S.openBlock('broken-page.js', '目录.md');
     assert.ok(entry && entry.lastError, '脚本抛错记在 entry.lastError');
     assert.match(String(entry.lastError.stack), /lb-page\/broken-page\.js/, '堆栈里有页面脚本的名字');
+  } finally { S.cleanup(); }
+});
+
+test('只读一次设置：onload 读一遍 data.json，remote 段照样挂上；外部改动后重读也只读一遍', async () => {
+  const S = boot();
+  try {
+    await S.p.onload();
+    assert.equal(S.counts.loads, 1, 'onload 期间 data.json 只读一次（以前 remote-ui 再读一遍）');
+    assert.equal(S.counts.saves, 0, '老用户的设置不用在启动时再存');
+    assert.equal(S.p.settings.remote.port, 18099, 'remote 段挂上了');
+    assert.equal(S.p.settings.remote.domain, 'https://lwa.example.com');
+    assert.deepEqual(Array.from(S.p.settings.remote.folders), ['@xhs']);
+    S.counts.loads = 0;
+    await S.p.onExternalSettingsChange();
+    assert.equal(S.counts.loads, 1, '外部改了设置：重读一遍，remote 用同一份');
+    assert.equal(S.p.settings.remote.port, 18099);
+    S.counts.loads = 0;
+    await S.p.remoteUI.attach();
+    assert.equal(S.counts.loads, 1, '不带参数的 attach 照旧自己读盘（旧调用方）');
+  } finally { S.cleanup(); }
+});
+
+test('布局就绪不做重活：Obsidian 目录等空闲时才记（不在回调里同步读写配置）', async () => {
+  const S = boot({ files: { '_archive/catalog-data.json': '{"schema":1,"items":[]}' } });
+  try {
+    await S.p.onload();
+    const cfg = path.join(S.home, 'config.json');
+    S.layoutReady();
+    await tick(30);
+    assert.equal(fs.existsSync(cfg), false, '布局就绪那一刻还没碰 ~/.link-brain/config.json');
+    assert.ok(S.deferred.some(d => d.ms === 3000 && !d.cancelled), '排在布局就绪 3 秒后');
+    await S.runDeferred(d => d.ms === 3000);
+    assert.ok(fs.existsSync(cfg), '空闲时记下了');
+    const dirs = JSON.parse(fs.readFileSync(cfg, 'utf8')).obsidian_dirs;
+    assert.equal(Object.values(dirs)[0], path.join(S.vault, '.obsidian'));
+  } finally { S.cleanup(); }
+});
+
+test('空闲任务：插件卸载后不再跑；有 requestIdleCallback 时走它', async () => {
+  const S = boot({ idle: true });
+  try {
+    await S.p.onload();
+    let ran = 0;
+    S.p.afterStartupIdle(() => { ran++; }, 1000);
+    const cancel = S.p.afterStartupIdle(() => { ran += 10; }, 1000);
+    cancel();
+    await S.runDeferred(d => d.ms === 1000);
+    await tick(30);
+    assert.equal(ran, 1, '到点后经 requestIdleCallback 跑一次；取消的那个不跑');
+    S.p.afterStartupIdle(() => { ran += 100; }, 1000);
+    S.p.unloading = true;
+    await S.runDeferred(d => d.ms === 1000);
+    await tick(30);
+    assert.equal(ran, 1, '卸载后不跑');
+    S.p.unloading = false;
+    S.p.afterStartupIdle(() => { throw new Error('里面出错'); }, 1000);
+    S.p.afterStartupIdle(async () => { throw new Error('异步出错'); }, 1000);
+    await S.runDeferred(d => d.ms === 1000);
+    await tick(30);
+    assert.equal(S.errors.filter(e => /空闲任务没做完/.test(e)).length, 2, '出错只记日志');
+  } finally { S.cleanup(); }
+});
+
+test('启动后的目录补建：没有 catalog-dirty.json 不起 Python，有才起', async () => {
+  const S = boot({ files: { '_archive/catalog-data.json': '{"schema":1,"items":[]}' } });
+  try {
+    await S.p.onload();
+    S.p.currentBackend = () => ({ mode: 'managed', exe: 'link-brain', args: [], cwd: null });   // 后端装好了
+    S.layoutReady();
+    assert.ok(S.deferred.some(d => d.ms === 20000), '还是排在 20 秒后');
+    await S.runDeferred(d => d.ms === 20000);
+    assert.deepEqual(S.py, [], '目录没落后：不起进程');
+    assert.equal(await S.p.rebuildCatalogIfDirty(), 'clean');
+    S.write('_archive/catalog-dirty.json', '{"seq":1,"reasons":["sync"]}');
+    assert.equal(await S.p.rebuildCatalogIfDirty(), 'spawned');
+    assert.deepEqual(S.py, ['-m link_brain catalog --if-dirty'], '有待重建记号：照旧交给后端补建');
+    // 查不了记号（adapter 出错）：照旧交给后端判断
+    S.py.length = 0;
+    S.app.vault.adapter.exists = async () => { throw new Error('EIO'); };
+    assert.equal(await S.p.rebuildCatalogIfDirty(), 'spawned');
+    assert.equal(S.py.length, 1);
+  } finally { S.cleanup(); }
+});
+
+test('开库时的 create 不算改动：布局就绪前的 vault 事件不排页面重跑', async () => {
+  const S = boot({ files: { '_archive/test-page.js': 'globalThis.__ran2 = (globalThis.__ran2 || 0) + 1;', '目录.md': '' } });
+  try {
+    await S.p.onload();
+    await S.openBlock('test-page.js', '目录.md');
+    assert.equal(S.ctx.__ran2, 1);
+    const reruns = () => S.deferred.filter(d => d.ms === 2500 && !d.cancelled && !d.done).length;
+    for (let i = 0; i < 50; i++) S.vaultEmit('create', { path: `Web/Xiaohongshu/n${i}.md` });
+    assert.equal(reruns(), 0, '布局没就绪：不排重跑');
+    S.layoutReady();
+    S.vaultEmit('modify', { path: 'Web/Xiaohongshu/n1.md' });
+    assert.equal(reruns(), 1, '布局就绪之后 .md 变了：照旧 2.5 秒后重跑');
+    S.vaultEmit('modify', { path: '_archive/x.json' });
+    assert.equal(reruns(), 1, '不是 .md 的照旧不理');
   } finally { S.cleanup(); }
 });
 

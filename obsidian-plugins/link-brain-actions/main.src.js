@@ -16,6 +16,9 @@ function lbBootMark(name, extra) {
   return m;
 }
 lbBootMark("main.js:eval");
+// 启动后「等界面出来、手上没事再做」的事（afterStartupIdle）：布局就绪后至少等这么久，再等一个空闲时段（最多再等 STARTUP_IDLE_TIMEOUT_MS）
+const STARTUP_IDLE_MS = 3000;
+const STARTUP_IDLE_TIMEOUT_MS = 5000;
 const obsidian = require("obsidian");
 const { Plugin, Notice, TFile, Modal, PluginSettingTab, Setting, requestUrl } = obsidian;
 // 1102 手机：Node 模块（child_process / path / fs / os / electron）手机上没有。模块一加载就引用会让整个插件在手机上起不来，
@@ -1062,8 +1065,9 @@ class LinkBrainActions extends Plugin {
       this.commentFill = fill;   // 1009：后台补评论的进度（comments-fill-status.json）
       this.taskChanged();
     };
+    let loadedRaw;   // onload 读到的那份 data.json：下面 remoteUI.attach 直接用它，不再读第二遍盘（issue 2）
     this._readyPromise = (async () => {
-      { const raw = await this.loadData(); this.snapDisk(raw); this.settings = mergeSettings(raw); this.watchSettingsFile(); this.bootMark('onload:settings'); }
+      { const raw = await this.loadData(); loadedRaw = raw; this.snapDisk(raw); this.settings = mergeSettings(raw); this.watchSettingsFile(); this.bootMark('onload:settings'); }
       // 1008 Owner：「开始」页选了轻量版 = 不跑 AI 概要 / 识图、也不报它们的失败（后端 providers 按 setup.selected 门禁）。
       // 老用户以前 selected 可能停在轻量版、却早已配好 key 在用——第一次升级时把已配好的 AI 组件勾回去，之后以「开始」页的选择为准。
       try { if (await this.syncSetupSelectionWithAI()) await this.saveSettings(); } catch (e) { console.error('[lb] 功能选择没对齐', e); }
@@ -1078,8 +1082,10 @@ class LinkBrainActions extends Plugin {
     await this._readyPromise;
     this.bootMark('onload:ready');
     // 1219：只有后台任务被拉起时才读它，等界面出来再记，不占启动时间
+    // issue 2：布局就绪的回调是同步排队跑的——这件事要先加载 backend-install.js 再同步读 ~/.link-brain/config.json，
+    // 放在那里会让界面晚出来（node 里量到十几毫秒）。挪到界面出来几秒后的空闲时段。
     const recordDir = () => { try { this.recordObsidianDir(); } catch (e) { console.error('[lb] 没记下插件所在的 Obsidian 目录', e); } };
-    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(recordDir); else recordDir();
+    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => this.afterStartupIdle(recordDir, STARTUP_IDLE_MS)); else recordDir();
     try { this.hiddenMedia = LB_MODULES.hiddenMedia()(obsidian, this); this.hiddenMedia.attach(); } catch (e) { console.error('[lb] 隐藏媒体加载没挂上', e); }
     try { this.dataWatcher = LB_MODULES.dataWatcher()(this); this.dataWatcher.start(); } catch (e) { console.error('[lb] 后台数据文件轮询没挂上', e); }
     const stopTaskWatch = this.onDataChanged([
@@ -1096,7 +1102,7 @@ class LinkBrainActions extends Plugin {
       });
     }
     refreshTask().catch(console.error);
-    try { this.remoteUI = LB_MODULES.remoteUI()(obsidian, this); await this.remoteUI.attach(); } catch (e) { console.error('[lb] 远程阅读设置没加载上', e); }   // 第 6 批：远程阅读（MCP）
+    try { this.remoteUI = LB_MODULES.remoteUI()(obsidian, this); await this.remoteUI.attach(loadedRaw); } catch (e) { console.error('[lb] 远程阅读设置没加载上', e); }   // 第 6 批：远程阅读（MCP）
     // 第 5 批 B2：原「Link Brain Native Media Nav」插件并进来（图片 ←/→、滚轮翻页、点图放大、钉住媒体、视频倍速）
     try { this.mediaNav = LB_MODULES.mediaNav()(obsidian, this); this.mediaNav.attach(); } catch (e) { console.error('[lb] 图片导航没加载上', e); }
     // 1031 作者：LWA 自己的界面悬停不出提示气泡（title 白框 / Obsidian 黑气泡都不要），见 no-tooltip.js
@@ -1138,7 +1144,8 @@ class LinkBrainActions extends Plugin {
     // 1104（审查 2）：首轮装后端 / 一键装好在跑时不另起本地目录补建，别和它抢 CPU
     const firstRunBusy = () => this.firstRunBusy();
     // 1023 ARCH-AUDIT 第 1 批：上次同步被打断 / 别处导入过，目录还没跟上 → 打开 Obsidian 20 秒后补建一次（没有待重建就秒回、不碰文件；不占「正在跑」）
-    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => { this.freshTimer = setTimeout(() => { if (!firstRunBusy()) this.spawnPy(['-m', 'link_brain', 'catalog', '--if-dirty']).catch(() => {}); }, 20000); });
+    // issue 2：先看有没有「待重建」记号（catalog-dirty.json）再决定起不起 Python——以前每次打开 Obsidian 都起一个进程去发现「没事可做」
+    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => { this.freshTimer = setTimeout(() => { if (!firstRunBusy()) this.rebuildCatalogIfDirty().catch(() => {}); }, 20000); });
     this.addCommand({id:'search-collections',name:'搜索收藏',callback:async()=>{
       this.focusCatalogSearch=true;
       await this.openLibraryPage('catalog');
@@ -1228,6 +1235,37 @@ class LinkBrainActions extends Plugin {
     let prev = null;
     const marks = LB_BOOT.marks.map(m => { const d = prev == null ? 0 : Math.round((m.at - prev) * 10) / 10; prev = m.at; return { ...m, d }; });
     return { clock, origin, onloadMs: this.onloadMs == null ? null : this.onloadMs, marks };
+  }
+  // 「界面出来之后、手上没事时再做」（issue 2）：先等 delayMs，再等浏览器的一个空闲时段（没有 requestIdleCallback 就到点直接做）。
+  // 返回取消函数；插件卸载时自动取消。fn 可以是异步的，出错只记日志。
+  afterStartupIdle(fn, delayMs = STARTUP_IDLE_MS) {
+    let timer = null, idleId = null, over = false;
+    const run = () => {
+      if (over || this.unloading) return;
+      over = true;
+      try { const r = fn(); if (r && typeof r.catch === 'function') r.catch(e => console.error('[lb] 启动后的空闲任务没做完', e)); }
+      catch (e) { console.error('[lb] 启动后的空闲任务没做完', e); }
+    };
+    timer = setTimeout(() => {
+      timer = null;
+      if (over || this.unloading) return;
+      if (typeof requestIdleCallback === 'function') idleId = requestIdleCallback(run, { timeout: STARTUP_IDLE_TIMEOUT_MS });
+      else run();
+    }, delayMs);
+    timer?.unref?.();
+    const cancel = () => { over = true; if (timer) clearTimeout(timer); if (idleId != null && typeof cancelIdleCallback === 'function') { try { cancelIdleCallback(idleId); } catch {} } };
+    if (typeof this.register === 'function') this.register(cancel);
+    return cancel;
+  }
+  // 目录落后于库（同步被打断 / 别处导入过）时补建一次。「落后」= 归档目录里有 catalog-dirty.json（后端 catalog.mark_dirty 写、建完删）：
+  // 没有这个记号就不起 Python（后端的 catalog --if-dirty 这时也只会回一句「已是最新」）；查不了记号时照旧交给后端判断。
+  // 返回 'clean'（没记号，没起进程）/ 'spawned'。
+  async rebuildCatalogIfDirty() {
+    let dirty = true;
+    try { dirty = !!(await this.app.vault.adapter.exists(this.archivePath('catalog-dirty.json'))); } catch { dirty = true; }
+    if (!dirty) return 'clean';
+    await this.spawnPy(['-m', 'link_brain', 'catalog', '--if-dirty']);
+    return 'spawned';
   }
 
   // 1127：启动期如果 Obsidian 遮罩导致预览视图在 r.el.empty() 后提前退出渲染，这里在布局就绪与切换标签页时巡检补画。
@@ -1339,7 +1377,7 @@ class LinkBrainActions extends Plugin {
       const next = mergeSettings(raw);
       for (const k of Object.keys(mine)) next[k] = mine[k];
       refreshInPlace(this.settings, next);
-      await this.remoteUI?.attach?.(); this.app?.workspace?.trigger?.('link-brain:settings');
+      await this.remoteUI?.attach?.(raw); this.app?.workspace?.trigger?.('link-brain:settings');   // 刚读到的这份就是磁盘最新，不再读一遍
     } catch (e) { console.error('[lb] 外部改了设置，重读失败', e); }
   }
   // 1008：setup.selected 是列表、还没对齐过 → 已配好的 textAI / summaryAI 勾上 ai_text、visionAI 勾上 ai_vision。返回有没有改动。

@@ -285,6 +285,7 @@ var require_page_host = __commonJS({
           live.delete(entry);
         });
         const schedule = (file) => {
+          if (app.workspace && app.workspace.layoutReady === false) return;
           const fp = String(file && file.path || "");
           if (!alive || !file || !/\.md$/i.test(fp)) return;
           if (/(?:^|\/)PersonalWiki\//i.test(fp) && block.script !== "wiki-view.js") return;
@@ -1102,7 +1103,12 @@ var require_remote_ui = __commonJS({
         addFolder,
         setEnabled,
         // onload：data.json 里的 remote 段挂到 settings 上（mergeSettings 只认 DEFAULT_SETTINGS 的键，不挂会在下次保存时丢）
-        async attach() {
+        // raw（issue 2）：调用方手上刚从磁盘读到的整份 data.json（onload、外部改动后重读）——给了就直接用，不再读第二遍盘；不给照旧自己读
+        async attach(raw) {
+          if (raw !== void 0) {
+            plugin.settings.remote = normalizeRemote(raw && raw.remote);
+            return;
+          }
           await syncFromDisk();
         },
         // 插件任何一次保存前调：remote 段以磁盘为准（除非这一页刚经 saveRemote 改过）
@@ -16279,6 +16285,8 @@ function lbBootMark(name, extra) {
   return m;
 }
 lbBootMark("main.js:eval");
+var STARTUP_IDLE_MS = 3e3;
+var STARTUP_IDLE_TIMEOUT_MS = 5e3;
 var obsidian = require("obsidian");
 var { Plugin, Notice: Notice2, TFile, Modal, PluginSettingTab, Setting, requestUrl } = obsidian;
 function lazyNodeModule(name) {
@@ -17414,9 +17422,11 @@ var LinkBrainActions = class extends Plugin {
       this.commentFill = fill;
       this.taskChanged();
     };
+    let loadedRaw;
     this._readyPromise = (async () => {
       {
         const raw = await this.loadData();
+        loadedRaw = raw;
         this.snapDisk(raw);
         this.settings = mergeSettings(raw);
         this.watchSettingsFile();
@@ -17449,7 +17459,7 @@ var LinkBrainActions = class extends Plugin {
         console.error("[lb] 没记下插件所在的 Obsidian 目录", e);
       }
     };
-    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(recordDir);
+    if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => this.afterStartupIdle(recordDir, STARTUP_IDLE_MS));
     else recordDir();
     try {
       this.hiddenMedia = LB_MODULES.hiddenMedia()(obsidian, this);
@@ -17481,7 +17491,7 @@ var LinkBrainActions = class extends Plugin {
     refreshTask().catch(console.error);
     try {
       this.remoteUI = LB_MODULES.remoteUI()(obsidian, this);
-      await this.remoteUI.attach();
+      await this.remoteUI.attach(loadedRaw);
     } catch (e) {
       console.error("[lb] 远程阅读设置没加载上", e);
     }
@@ -17536,7 +17546,7 @@ var LinkBrainActions = class extends Plugin {
     const firstRunBusy = () => this.firstRunBusy();
     if (this.app.workspace?.onLayoutReady) this.app.workspace.onLayoutReady(() => {
       this.freshTimer = setTimeout(() => {
-        if (!firstRunBusy()) this.spawnPy(["-m", "link_brain", "catalog", "--if-dirty"]).catch(() => {
+        if (!firstRunBusy()) this.rebuildCatalogIfDirty().catch(() => {
         });
       }, 2e4);
     });
@@ -17630,6 +17640,54 @@ var LinkBrainActions = class extends Plugin {
       return { ...m, d };
     });
     return { clock, origin, onloadMs: this.onloadMs == null ? null : this.onloadMs, marks };
+  }
+  // 「界面出来之后、手上没事时再做」（issue 2）：先等 delayMs，再等浏览器的一个空闲时段（没有 requestIdleCallback 就到点直接做）。
+  // 返回取消函数；插件卸载时自动取消。fn 可以是异步的，出错只记日志。
+  afterStartupIdle(fn, delayMs = STARTUP_IDLE_MS) {
+    let timer = null, idleId = null, over = false;
+    const run = () => {
+      if (over || this.unloading) return;
+      over = true;
+      try {
+        const r = fn();
+        if (r && typeof r.catch === "function") r.catch((e) => console.error("[lb] 启动后的空闲任务没做完", e));
+      } catch (e) {
+        console.error("[lb] 启动后的空闲任务没做完", e);
+      }
+    };
+    timer = setTimeout(() => {
+      timer = null;
+      if (over || this.unloading) return;
+      if (typeof requestIdleCallback === "function") idleId = requestIdleCallback(run, { timeout: STARTUP_IDLE_TIMEOUT_MS });
+      else run();
+    }, delayMs);
+    timer?.unref?.();
+    const cancel = () => {
+      over = true;
+      if (timer) clearTimeout(timer);
+      if (idleId != null && typeof cancelIdleCallback === "function") {
+        try {
+          cancelIdleCallback(idleId);
+        } catch {
+        }
+      }
+    };
+    if (typeof this.register === "function") this.register(cancel);
+    return cancel;
+  }
+  // 目录落后于库（同步被打断 / 别处导入过）时补建一次。「落后」= 归档目录里有 catalog-dirty.json（后端 catalog.mark_dirty 写、建完删）：
+  // 没有这个记号就不起 Python（后端的 catalog --if-dirty 这时也只会回一句「已是最新」）；查不了记号时照旧交给后端判断。
+  // 返回 'clean'（没记号，没起进程）/ 'spawned'。
+  async rebuildCatalogIfDirty() {
+    let dirty = true;
+    try {
+      dirty = !!await this.app.vault.adapter.exists(this.archivePath("catalog-dirty.json"));
+    } catch {
+      dirty = true;
+    }
+    if (!dirty) return "clean";
+    await this.spawnPy(["-m", "link_brain", "catalog", "--if-dirty"]);
+    return "spawned";
   }
   // 1127：启动期如果 Obsidian 遮罩导致预览视图在 r.el.empty() 后提前退出渲染，这里在布局就绪与切换标签页时巡检补画。
   async ensureOpenPagesRendered() {
@@ -17782,7 +17840,7 @@ var LinkBrainActions = class extends Plugin {
       const next = mergeSettings(raw);
       for (const k of Object.keys(mine)) next[k] = mine[k];
       refreshInPlace(this.settings, next);
-      await this.remoteUI?.attach?.();
+      await this.remoteUI?.attach?.(raw);
       this.app?.workspace?.trigger?.("link-brain:settings");
     } catch (e) {
       console.error("[lb] 外部改了设置，重读失败", e);

@@ -244,6 +244,8 @@ module.exports = function pageHost(obsidian, plugin) {
     child.register(() => { alive = false; entry.alive = false; if (timer) clearTimeout(timer); timer = null; live.delete(entry); });
     // 库里的 .md 变了（同步写笔记、批注落盘、目录重建）→ 2.5 秒后重跑看得见的这一块（Dataview 也是这样）
     const schedule = file => {
+      // issue 2：Obsidian 开库时给库里每个文件各发一次 create（几万个文件就是几万次）——那不是「库里有东西变了」，布局就绪之前的一律不理
+      if (app.workspace && app.workspace.layoutReady === false) return;
       const fp = String(file && file.path || '');
       if (!alive || !file || !/\.md$/i.test(fp)) return;
       if (/(?:^|\/)PersonalWiki\//i.test(fp) && block.script !== 'wiki-view.js') return;

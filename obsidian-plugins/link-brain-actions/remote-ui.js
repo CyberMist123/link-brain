@@ -1,6 +1,6 @@
 // 连接其他 AI（1009 作者：连几个 MCP 要看好几个地方 → 一个模块；1010 作者：设置页分栏，这是「连接其他 AI」一整栏）。
 // main.js 只有几处接入：
-//   onload：this.remoteUI = require(<插件目录>/remote-ui.js)(obsidian, this); await this.remoteUI.attach();
+//   onload：this.remoteUI = require(<插件目录>/remote-ui.js)(obsidian, this); await this.remoteUI.attach(raw);   // raw = onload 读到的 data.json
 //   saveSettings：保存前 await this.remoteUI.beforeSave()（remote 段以磁盘为准，见下）
 //   设置页「连接其他 AI」：this.plugin.remoteUI?.renderConnect(c, redraw, tab)——远程访问的东西全在这一栏（1010 作者：别拆两处）
 // 1027 设置页六组：⑤「CLI 与外接 MCP」里两张卡——电脑端（settings-v6.js 按 connect status 认出的应用，一个开关接上）· 网页端（这里的 part:'web'）：
@@ -339,7 +339,11 @@ module.exports = function remoteUI(obsidian, plugin) {
     REMOTE_DEFAULTS, normalizeRemote, cleanDomain, accessLine, isExternal, vaultRelative, CLIENTS, WEB_STEPS, webGuideText, pickFolder, addFolder, setEnabled,
 
     // onload：data.json 里的 remote 段挂到 settings 上（mergeSettings 只认 DEFAULT_SETTINGS 的键，不挂会在下次保存时丢）
-    async attach() { await syncFromDisk(); },
+    // raw（issue 2）：调用方手上刚从磁盘读到的整份 data.json（onload、外部改动后重读）——给了就直接用，不再读第二遍盘；不给照旧自己读
+    async attach(raw) {
+      if (raw !== undefined) { plugin.settings.remote = normalizeRemote(raw && raw.remote); return; }
+      await syncFromDisk();
+    },
 
     // 插件任何一次保存前调：remote 段以磁盘为准（除非这一页刚经 saveRemote 改过）
     async beforeSave() { if (!fresh) await syncFromDisk(); },
