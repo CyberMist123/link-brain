@@ -89,6 +89,9 @@ function boot({ files = {}, settings = null, idle = false, local = {} } = {}) {
     onboarding: { done: true, guideDone: true }, setup: { selected: [], aiSynced: true, firstRunAt: '2026-01-01T00:00:00+10:00' }, remote: { enabled: true, domain: 'https://lwa.example.com', port: 18099, folders: ['@xhs'] } };
   const counts = { loads: 0, saves: 0 };
   p.loadData = async () => { counts.loads++; return JSON.parse(JSON.stringify(base)); };
+  // 这里的库是真的临时目录：插件盯 data.json 用的是真 fs.watch，而用例收尾会把目录删掉——
+  // Windows 上删掉正被盯着的目录，watcher 会抛 EPERM（没人接就整个进程退 1）。盯设置文件不在这份用例的范围里，关掉。
+  p.watchSettingsFile = () => {};
   p.saveData = async () => { counts.saves++; };
   const py = [];
   p.spawnPy = async args => { py.push((args || []).join(' ')); return { code: 0, json: { ok: true }, out: '', err: '', all: '', timedOut: false }; };
