@@ -37,8 +37,9 @@ function lbRebaseArc(rel, archiveDir, trashDir) {
 }
 // 找仓根与当前归档目录 → 读（或复用已编译的）<archiveDir>/<script> → 编译成 AsyncFunction(dv, app, ...names)。
 // 返回 {root, archiveDir, trashDir, layout, file, ver, run, error}：同一文件同一版本（mtime:size）同一组参数名只编译一次。
-async function lbLoadPage(app, folder, script, names) {
-  const loc = await lbFindRoot(app, folder);
+// known（可选）：调用方已经找好的 lbFindRoot 结果（插件 page-host 按目录记着，不必每次重跑都再问几遍盘）；不给就现找。
+async function lbLoadPage(app, folder, script, names, known) {
+  const loc = known || await lbFindRoot(app, folder);
   const { root, archiveDir, trashDir, layout } = loc;
   const file = (root ? root + "/" : "") + archiveDir + "/" + script;
   let stat = null;

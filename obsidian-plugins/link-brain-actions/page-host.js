@@ -56,8 +56,9 @@ function lbRebaseArc(rel, archiveDir, trashDir) {
 }
 // 找仓根与当前归档目录 → 读（或复用已编译的）<archiveDir>/<script> → 编译成 AsyncFunction(dv, app, ...names)。
 // 返回 {root, archiveDir, trashDir, layout, file, ver, run, error}：同一文件同一版本（mtime:size）同一组参数名只编译一次。
-async function lbLoadPage(app, folder, script, names) {
-  const loc = await lbFindRoot(app, folder);
+// known（可选）：调用方已经找好的 lbFindRoot 结果（插件 page-host 按目录记着，不必每次重跑都再问几遍盘）；不给就现找。
+async function lbLoadPage(app, folder, script, names, known) {
+  const loc = known || await lbFindRoot(app, folder);
   const { root, archiveDir, trashDir, layout } = loc;
   const file = (root ? root + "/" : "") + archiveDir + "/" + script;
   let stat = null;
@@ -84,6 +85,9 @@ const RERUN_MS = 2500;   // 和 Dataview 默认的刷新间隔一样
 const SCRIPT_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.js$/;   // 只认 _archive 下的一个文件名：不许带路径、不许 ..
 const KEY_RE = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*(.*)$/;
 const RESERVED = new Set(['dv', 'app', 'script', 'arguments', 'eval']);
+// 一开头就要整份目录数据的页面脚本（issue 2）：读页面脚本的同时先把 catalog-data.json 读起来（plugin.catalogPrefetch），两件事并行
+const DATA_SCRIPTS = new Set(['catalog-page.js', 'starred-page.js', 'chat-page.js']);
+const DATA_FILE = 'catalog-data.json';
 
 // 块内容 → {script, params, error}。第一行不带冒号的是脚本名（也可写 `script: x.js`）；其余 `名字: 值` 是参数，值按 JSON 解析，解析不了当字符串。
 // 以 Path 结尾的参数是仓根相对路径，运行时补上仓根前缀（批注块的 notePath；和旧引导里的 lbPath 一样）。
@@ -113,6 +117,28 @@ module.exports = function pageHost(obsidian, plugin) {
   let attached = false;
   // 启动时间线（issue 2）：每个页面脚本第一次「开始处理 / 脚本就绪 / 跑完」各记一个点（之后的重跑不再记）
   const mark = name => { try { if (plugin && typeof plugin.bootMarkOnce === 'function') plugin.bootMarkOnce(name); } catch {} };
+
+  // 仓根只找一次（issue 2）：lbFindRoot 每层目录要问两次盘（._archive / _archive），以前每个块每次重跑都从头找一遍
+  //（笔记在 Web/Xiaohongshu 下 = 6 次，每 2.5 秒的重跑、每开一篇笔记都来一遍）。按「页面所在目录」记住结果；
+  // 插件认出的布局（仓根 / 归档目录名）一变就全部作废；用记住的位置读不到页面脚本时（库被挪动、在 Obsidian 外面换了布局）作废重找一次。
+  const locMemo = new Map();
+  let locMemoSig = null;
+  const locSig = () => [plugin && plugin.lbRoot, plugin && plugin.archiveDir, plugin && plugin.trashDir, plugin && plugin.archiveLayout].join('|');
+  async function locate(folder, { fresh = false } = {}) {
+    const sig = locSig();
+    if (sig !== locMemoSig) { locMemo.clear(); locMemoSig = sig; }
+    const hit = fresh ? null : locMemo.get(folder);
+    if (hit) return { loc: hit, memo: true };
+    const loc = await lbFindRoot(app, folder);
+    if (locSig() === sig) locMemo.set(folder, loc);
+    return { loc, memo: false };
+  }
+  const sameLoc = (a, b) => !!a && !!b && a.root === b.root && a.archiveDir === b.archiveDir && a.trashDir === b.trashDir && a.layout === b.layout;
+  // 目录数据先读起来：只在这张页一开头就要它、插件又提供了这条路时（手机上插件不接管数据，页面自己读）
+  function prefetchData(script, loc) {
+    if (!DATA_SCRIPTS.has(script) || !plugin || typeof plugin.catalogPrefetch !== 'function') return;
+    try { plugin.catalogPrefetch({ file: (loc.root ? loc.root + '/' : '') + loc.archiveDir + '/' + DATA_FILE, script }); } catch {}
+  }
 
   // 页面出错时的提示框：只占这一块，不往外抛（Obsidian 渲染这一段的其余内容照常）
   function failBox(el, text) {
@@ -172,7 +198,15 @@ module.exports = function pageHost(obsidian, plugin) {
     const names = Object.keys(block.params);
     const envNames = Object.keys(env || {}).filter(k => !RESERVED.has(k) && !(k in block.params));
     mark('page:block:' + block.script);
-    const page = await lbLoadPage(app, folderOf(sourcePath), block.script, names.concat(envNames));
+    const folder = folderOf(sourcePath);
+    let found = await locate(folder);
+    prefetchData(block.script, found.loc);
+    let page = await lbLoadPage(app, folder, block.script, names.concat(envNames), found.loc);
+    if (!page.run && found.memo) {
+      // 记住的位置读不到脚本：重找一次；位置真变了才再读（没变就是脚本本来就不在，照原样报）
+      const again = await locate(folder, { fresh: true });
+      if (!sameLoc(again.loc, found.loc)) { found = again; prefetchData(block.script, found.loc); page = await lbLoadPage(app, folder, block.script, names.concat(envNames), found.loc); }
+    }
     mark('page:loaded:' + block.script);
     entry.file = page.file;   // 1217：这一块用的是哪份脚本（checkCode 比对版本）；版本等跑成功了才记（GPT 审查 #2：失败要能重试）
     if (entry.alive === false) return false;   // 读脚本期间这一块被卸载了：不再跑（GPT 审查 #7）
@@ -195,9 +229,14 @@ module.exports = function pageHost(obsidian, plugin) {
     dv.__lbArchiveDir = page.archiveDir;
     dv.__lbTrashDir = page.trashDir;
     dv.__lbLayout = page.layout;
+    // 这张页要整份目录数据时，跑完告诉插件「页面库这次有没有经 catalogRead 来取」（下次启动要不要为它预取看这个）
+    const dataPage = DATA_SCRIPTS.has(block.script) && plugin && typeof plugin.catalogNotePage === 'function';
+    const calledBefore = dataPage ? (plugin._catalogReadCalls || 0) : 0;
+    const hadData = dataPage ? !!(plugin.catalogCache && plugin.catalogCache.data) : false;
     try {
       await page.run(dv, app, ...values);
       mark('page:ran:' + block.script);
+      if (dataPage) { try { plugin.catalogNotePage({ script: block.script, calledBefore, hadData }); } catch {} }
       entry.ver = page.ver; entry.lastError = null;   // 1217（GPT 三审 #1）：跑成功才清失败记录、推进版本；中途退出保留原状态
       return true;
     } catch (e) {

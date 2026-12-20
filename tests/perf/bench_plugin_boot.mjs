@@ -147,6 +147,7 @@ async function childMain(cfg) {
   res.evalMs = round(now() - t, 2);
   const Plugin = ctx.module.exports;
 
+  const localStore = cfg.firstLaunch ? {} : { 'lb-catalog-read': JSON.stringify({ 'catalog-page.js': 1, 'chat-page.js': 1 }) };
   const ws = makeWorkspace();
   const layoutCbs = [];
   ws.layoutReady = false;
@@ -156,6 +157,10 @@ async function childMain(cfg) {
     vault: { configDir: '.obsidian', adapter, on: () => ({}), offref() {}, getAbstractFileByPath: () => null, getMarkdownFiles: () => [], cachedRead: async () => '' },
     metadataCache: { getFileCache: () => null, getCache: () => null, on: () => ({}), offref() {} },
     plugins: { manifests: {}, enabledPlugins: new Set(), plugins: {} },
+    // 按库的 localStorage：量的是「不是第一次用这一版」的启动——上一次启动已经认出页面脚本用的是新页面库
+    //（插件只为认出来的页面脚本预取目录数据；第一次启动和旧版一样不预取）。旧版插件不读这个记号。
+    loadLocalStorage: k => (k in localStore ? JSON.parse(localStore[k]) : null),
+    saveLocalStorage: (k, v) => { localStore[k] = JSON.stringify(v); },
   };
   const p = new Plugin(app, { id: 'link-brain-actions', version: 'bench', dir: '.obsidian/plugins/link-brain-actions' });
   app.plugins.plugins['link-brain-actions'] = p;

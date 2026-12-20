@@ -294,7 +294,16 @@ function lbPageLib(dv, app, role) {
       const v = await version();
       const c = p && p.catalogCache;
       if (!force && c && v && c.version === v && c.root === root && c.data) { t('read(cache)'); return c.data; }
-      const raw = await app.vault.adapter.read(path(DATA));
+      // issue 2：新插件把「整份目录数据同一时刻只读一遍」收在 catalogRead 里——page-host 读页面脚本的同时已经先读起来了，
+      // 两张页同时开也共用一次读盘。旧插件没有这个方法、它出错、或者要强制重读：照旧自己读。
+      let raw = null;
+      if (!force && p && v && typeof p.catalogRead === 'function') {
+        try { raw = await p.catalogRead({ file: path(DATA), version: v }); } catch { raw = null; }
+        // 等读盘的这段时间里，别的页（或插件的空闲预热）可能已经把同一版本解析好了：直接用，不再解析一遍
+        const c2 = p.catalogCache;
+        if (c2 && c2.version === v && c2.root === root && c2.data) { t('read(shared)'); return c2.data; }
+      }
+      if (typeof raw !== 'string') raw = await app.vault.adapter.read(path(DATA));
       t('read');
       const parsed = JSON.parse(raw);
       t('parse');

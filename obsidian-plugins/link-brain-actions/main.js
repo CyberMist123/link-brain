@@ -46,8 +46,8 @@ var require_page_host = __commonJS({
       if (head === "_trash" || head === "._trash") return trashDir + tail;
       return s;
     }
-    async function lbLoadPage(app, folder, script, names) {
-      const loc = await lbFindRoot(app, folder);
+    async function lbLoadPage(app, folder, script, names, known) {
+      const loc = known || await lbFindRoot(app, folder);
       const { root, archiveDir, trashDir, layout } = loc;
       const file = (root ? root + "/" : "") + archiveDir + "/" + script;
       let stat = null;
@@ -81,6 +81,8 @@ var require_page_host = __commonJS({
     var SCRIPT_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.js$/;
     var KEY_RE = /^([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*(.*)$/;
     var RESERVED = /* @__PURE__ */ new Set(["dv", "app", "script", "arguments", "eval"]);
+    var DATA_SCRIPTS = /* @__PURE__ */ new Set(["catalog-page.js", "starred-page.js", "chat-page.js"]);
+    var DATA_FILE = "catalog-data.json";
     function parseBlock(source) {
       const out = { script: "", params: {}, error: "" };
       for (const raw of String(source == null ? "" : source).split(/\r?\n/)) {
@@ -128,6 +130,29 @@ var require_page_host = __commonJS({
         } catch {
         }
       };
+      const locMemo = /* @__PURE__ */ new Map();
+      let locMemoSig = null;
+      const locSig = () => [plugin && plugin.lbRoot, plugin && plugin.archiveDir, plugin && plugin.trashDir, plugin && plugin.archiveLayout].join("|");
+      async function locate(folder, { fresh = false } = {}) {
+        const sig = locSig();
+        if (sig !== locMemoSig) {
+          locMemo.clear();
+          locMemoSig = sig;
+        }
+        const hit = fresh ? null : locMemo.get(folder);
+        if (hit) return { loc: hit, memo: true };
+        const loc = await lbFindRoot(app, folder);
+        if (locSig() === sig) locMemo.set(folder, loc);
+        return { loc, memo: false };
+      }
+      const sameLoc = (a, b) => !!a && !!b && a.root === b.root && a.archiveDir === b.archiveDir && a.trashDir === b.trashDir && a.layout === b.layout;
+      function prefetchData(script, loc) {
+        if (!DATA_SCRIPTS.has(script) || !plugin || typeof plugin.catalogPrefetch !== "function") return;
+        try {
+          plugin.catalogPrefetch({ file: (loc.root ? loc.root + "/" : "") + loc.archiveDir + "/" + DATA_FILE, script });
+        } catch {
+        }
+      }
       function failBox(el, text) {
         try {
           const doc = el.ownerDocument || document;
@@ -199,7 +224,18 @@ var require_page_host = __commonJS({
         const names = Object.keys(block.params);
         const envNames = Object.keys(env || {}).filter((k) => !RESERVED.has(k) && !(k in block.params));
         mark("page:block:" + block.script);
-        const page = await lbLoadPage(app, folderOf(sourcePath), block.script, names.concat(envNames));
+        const folder = folderOf(sourcePath);
+        let found = await locate(folder);
+        prefetchData(block.script, found.loc);
+        let page = await lbLoadPage(app, folder, block.script, names.concat(envNames), found.loc);
+        if (!page.run && found.memo) {
+          const again = await locate(folder, { fresh: true });
+          if (!sameLoc(again.loc, found.loc)) {
+            found = again;
+            prefetchData(block.script, found.loc);
+            page = await lbLoadPage(app, folder, block.script, names.concat(envNames), found.loc);
+          }
+        }
         mark("page:loaded:" + block.script);
         entry.file = page.file;
         if (entry.alive === false) return false;
@@ -221,9 +257,18 @@ var require_page_host = __commonJS({
         dv.__lbArchiveDir = page.archiveDir;
         dv.__lbTrashDir = page.trashDir;
         dv.__lbLayout = page.layout;
+        const dataPage = DATA_SCRIPTS.has(block.script) && plugin && typeof plugin.catalogNotePage === "function";
+        const calledBefore = dataPage ? plugin._catalogReadCalls || 0 : 0;
+        const hadData = dataPage ? !!(plugin.catalogCache && plugin.catalogCache.data) : false;
         try {
           await page.run(dv, app, ...values);
           mark("page:ran:" + block.script);
+          if (dataPage) {
+            try {
+              plugin.catalogNotePage({ script: block.script, calledBefore, hadData });
+            } catch {
+            }
+          }
           entry.ver = page.ver;
           entry.lastError = null;
           return true;
@@ -16287,6 +16332,8 @@ function lbBootMark(name, extra) {
 lbBootMark("main.js:eval");
 var STARTUP_IDLE_MS = 3e3;
 var STARTUP_IDLE_TIMEOUT_MS = 5e3;
+var CATALOG_PREFETCH_HOLD_MS = 4e3;
+var CATALOG_LIB_KEY = "lb-catalog-read";
 var obsidian = require("obsidian");
 var { Plugin, Notice: Notice2, TFile, Modal, PluginSettingTab, Setting, requestUrl } = obsidian;
 function lazyNodeModule(name) {
@@ -17674,6 +17721,126 @@ var LinkBrainActions = class extends Plugin {
     };
     if (typeof this.register === "function") this.register(cancel);
     return cancel;
+  }
+  // ── 整份目录数据（catalog-data.json，几 MB）同一时刻只读一遍（issue 2）──
+  // 页面库 lb-page-lib.js 的 LB.data.load 经 catalogRead 取文本；page-host 在读页面脚本的同时先发起（catalogPrefetch），
+  // 读盘和「读 + 编译页面脚本」并行；两张页同时打开共用同一次读盘。解析好的对象照旧只放 catalogCache（CONVENTIONS §5.2），
+  // 这里只管把同一个文件、同一个版本的读盘合并成一次，文本交出去就放手，不留在内存里。
+  // 在途记录 _catalogRead = {file, versionP, text}：versionP / text 是 Promise（版本 = mtime:size，和页面库同一口径）。
+  //
+  // 页面脚本跟着后端走、插件跟着 BRAT 走，两边可能差一版：旧页面库不认识 catalogRead，为它预取就是白读一遍。
+  // 所以只为「上次确实来取过」的页面脚本预取（证据记在本机 localStorage，按库；见 catalogNotePage）：
+  // 默认 = 以前的行为，认出新页面库之后的下一次启动才开始并行。
+  catalogPrefetch({ file, script = "" } = {}) {
+    if (!file || this.unloading || this.mobileMode) return false;
+    if (this.catalogCache && this.catalogCache.data) return false;
+    if (this._catalogRead && this._catalogRead.file === file) return false;
+    if (!script || !this._catalogLibEvidence()[script]) return false;
+    const adapter = this.app?.vault?.adapter;
+    if (!adapter || typeof adapter.read !== "function" || typeof adapter.stat !== "function") return false;
+    const rec = { file };
+    this.bootMarkOnce("catalog:read-start");
+    rec.versionP = Promise.resolve().then(() => adapter.stat(file)).then((st) => st && st.mtime ? `${st.mtime}:${st.size}` : null, () => null);
+    rec.text = rec.versionP.then((v) => {
+      if (!v) throw new Error("目录数据不在");
+      return adapter.read(file);
+    }).then((text) => {
+      this.bootMarkOnce("catalog:read-done");
+      return text;
+    });
+    rec.text.catch(() => {
+    });
+    this._catalogRead = rec;
+    rec.text.then(() => {
+    }, () => {
+    }).then(() => {
+      const t = setTimeout(() => {
+        if (this._catalogRead === rec) this._catalogRead = null;
+      }, CATALOG_PREFETCH_HOLD_MS);
+      t?.unref?.();
+    });
+    return true;
+  }
+  async catalogRead({ file, version } = {}) {
+    this._catalogReadCalls = (this._catalogReadCalls || 0) + 1;
+    const adapter = this.app.vault.adapter;
+    const rec = this._catalogRead;
+    if (rec && rec.file === file) {
+      const v = await rec.versionP;
+      if (v && v === version) {
+        try {
+          return await rec.text;
+        } finally {
+          setTimeout(() => {
+            if (this._catalogRead === rec) this._catalogRead = null;
+          }, 0);
+        }
+      }
+      if (this._catalogRead === rec) this._catalogRead = null;
+    }
+    const mine = { file, versionP: Promise.resolve(version || null), text: adapter.read(file) };
+    mine.text.catch(() => {
+    });
+    this._catalogRead = mine;
+    try {
+      return await mine.text;
+    } finally {
+      setTimeout(() => {
+        if (this._catalogRead === mine) this._catalogRead = null;
+      }, 0);
+    }
+  }
+  // page-host 每跑完一张「要整份目录数据」的页报一次：这次跑的过程中页面库有没有来取过（calledBefore = 跑之前的 _catalogReadCalls）、
+  // 跑之前手上有没有解析好的数据（有的话页面走缓存，不来取也说明不了什么）。来取过 → 记下「这张页是新页面库」；
+  // 手上没数据却没来取 → 旧页面库，把证据抹掉（脚本被换回旧版时自己纠正）。
+  catalogNotePage({ script, calledBefore = 0, hadData = false } = {}) {
+    if (!script || this.mobileMode) return null;
+    const ev = this._catalogLibEvidence();
+    const called = (this._catalogReadCalls || 0) > calledBefore;
+    if (called && !ev[script]) {
+      ev[script] = 1;
+      this._localSet(CATALOG_LIB_KEY, ev);
+      return true;
+    }
+    if (!called && !hadData && ev[script]) {
+      delete ev[script];
+      this._localSet(CATALOG_LIB_KEY, ev);
+      return false;
+    }
+    return null;
+  }
+  _catalogLibEvidence() {
+    if (!this._catalogLibEv) {
+      const v = this._localGet(CATALOG_LIB_KEY);
+      this._catalogLibEv = v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    }
+    return this._catalogLibEv;
+  }
+  // 只在这台机器、这个库里有用的小记号（不进 data.json，不跟着同步走）：优先用 Obsidian 的按库 localStorage，老版本退回浏览器的
+  _localGet(key) {
+    try {
+      if (typeof this.app?.loadLocalStorage === "function") return this.app.loadLocalStorage(key);
+      if (typeof localStorage !== "undefined" && localStorage) {
+        const raw = localStorage.getItem(`${this.app?.appId || ""}-${key}`);
+        return raw ? JSON.parse(raw) : null;
+      }
+    } catch {
+    }
+    return null;
+  }
+  _localSet(key, value) {
+    try {
+      if (typeof this.app?.saveLocalStorage === "function") {
+        this.app.saveLocalStorage(key, value);
+        return true;
+      }
+      if (typeof localStorage !== "undefined" && localStorage) {
+        localStorage.setItem(`${this.app?.appId || ""}-${key}`, JSON.stringify(value));
+        return true;
+      }
+    } catch {
+    }
+    return false;
   }
   // 目录落后于库（同步被打断 / 别处导入过）时补建一次。「落后」= 归档目录里有 catalog-dirty.json（后端 catalog.mark_dirty 写、建完删）：
   // 没有这个记号就不起 Python（后端的 catalog --if-dirty 这时也只会回一句「已是最新」）；查不了记号时照旧交给后端判断。
@@ -20210,6 +20377,7 @@ var LinkBrainActions = class extends Plugin {
     clearTimeout(this.onboardTimer);
     clearTimeout(this.freshTimer);
     this.catalogCache = null;
+    this._catalogRead = null;
     if (this._stopTaskWatch) {
       try {
         this._stopTaskWatch();
