@@ -17053,8 +17053,9 @@ function syncSummaryLine(sum, now = Date.now()) {
   const ss = sum && sum.sync && typeof sum.sync === "object" ? sum.sync : null;
   if (!ss) return "";
   const num = (v) => v === null || v === void 0 || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
-  const when = shortWhen(ss.last_success, now), added = num(ss.new), left = num(ss.deferred);
-  return [when && `上次：${when}`, added != null && `新增 ${added} 篇`, left != null && `还剩 ${left} 篇`].filter(Boolean).join(" · ");
+  const snap = ss.snapshot_only === true && ["ready", "blocked"].includes(ss.state);
+  const when = shortWhen(snap ? ss.finished_at || ss.updated_at : ss.last_success, now), added = num(ss.new), left = num(ss.deferred);
+  return [when && `上次：${when}`, snap && "按名单补抓", added != null && `新增 ${added} 篇`, left != null && `还剩 ${left} 篇`].filter(Boolean).join(" · ");
 }
 function syncStateHead(st) {
   if (!st || !["running", "failed", "blocked"].includes(st.state)) return "";

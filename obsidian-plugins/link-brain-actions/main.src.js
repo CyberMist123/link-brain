@@ -767,8 +767,12 @@ function syncSummaryLine(sum, now = Date.now()) {
   const ss = sum && sum.sync && typeof sum.sync === "object" ? sum.sync : null;
   if (!ss) return "";
   const num = v => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
-  const when = shortWhen(ss.last_success, now), added = num(ss.new), left = num(ss.deferred);
-  return [when && `上次：${when}`, added != null && `新增 ${added} 篇`, left != null && `还剩 ${left} 篇`].filter(Boolean).join(" · ");
+  // 1223 #10：只按名单补抓（快照、没读收藏列表）的那一轮，last_success 还是更早那次读列表的时间，new / deferred 却是这一轮的，
+  // 拼在一起会读成「那次新增 N 篇」。这种轮次时间改用这一轮结束的时刻，并点明是补抓；上次读列表的时间由后面的「上次发现」说。
+  // failed 不走这条：失败轮没带结果时 new 还是更早一轮的
+  const snap = ss.snapshot_only === true && ["ready", "blocked"].includes(ss.state);
+  const when = shortWhen(snap ? ss.finished_at || ss.updated_at : ss.last_success, now), added = num(ss.new), left = num(ss.deferred);
+  return [when && `上次：${when}`, snap && "按名单补抓", added != null && `新增 ${added} 篇`, left != null && `还剩 ${left} 篇`].filter(Boolean).join(" · ");
 }
 // 设置页同步那一行的前缀（第 5 批 4.5）：同步中 = 后端写的阶段（message / progress）+ 完成数 / 剩余数（状态里有这几个数才显示，
 // 不从文字里猜）；失败 / 要人处理 = 登记表的状态字或原因；其余不加前缀。

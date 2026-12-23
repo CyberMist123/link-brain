@@ -10,8 +10,9 @@ Payload shapes mirror link_brain/sources/xiaohongshu/favorites.py:sync_favorites
 
 Round 1 always 10:00 (list read OK, 0 new); round 2 at 11:30. Page looked at one minute after each round.
 
-The *_pins_current_* test pins today's behaviour (including the misleading line) so a fix has to touch it on purpose.
-The xfail(strict) test states the desired property; it starts passing (-> XPASS -> fails) once #10 is fixed.
+Fixed 1223: on a snapshot-only round (snapshot_only, state ready/blocked) syncSummaryLine takes the time from
+finished_at and says 「按名单补抓」, so the time and the count come from the same round; the earlier list read is still
+shown by 「上次发现」. Backend fields are unchanged (last_success still carries round 1 -- that part was always right).
 """
 from __future__ import annotations
 
@@ -112,22 +113,22 @@ def run_scenario(name, clock, tmp_path):
     return rounds
 
 
-# Exact strings the page shows today (row_desc = full 「收藏同步」 description; summary_line = syncSummaryLine part).
+# Exact strings the page shows (row_desc = full 「收藏同步」 description; summary_line = syncSummaryLine part).
 ROUND1 = {"summary_line": "上次：今天 10:00 · 新增 0 篇 · 还剩 0 篇",
           "row_desc": "上次：今天 10:00 · 新增 0 篇 · 还剩 0 篇 · 上次发现 今天 10:00 · 发现 20 篇 · 正文入库 0 篇"}
 EXPECTED_NOW = {
     "snapshot_4_new": [ROUND1, {
-        "summary_line": "上次：今天 10:00 · 新增 4 篇 · 还剩 0 篇",   # <- issue #10: 10:00 is round 1, "4" is round 2
-        "row_desc": "上次：今天 10:00 · 新增 4 篇 · 还剩 0 篇 · 上次发现 今天 10:00 · 发现 0 篇 · 上次入库 今天 11:30 · 正文入库 4 篇"}],
+        "summary_line": "上次：今天 11:30 · 按名单补抓 · 新增 4 篇 · 还剩 0 篇",   # #10: time + count both from round 2
+        "row_desc": "上次：今天 11:30 · 按名单补抓 · 新增 4 篇 · 还剩 0 篇 · 上次发现 今天 10:00 · 发现 0 篇 · 上次入库 今天 11:30 · 正文入库 4 篇"}],
     "list_read_4_new": [ROUND1, {
         "summary_line": "上次：今天 11:30 · 新增 4 篇 · 还剩 0 篇",
         "row_desc": "上次：今天 11:30 · 新增 4 篇 · 还剩 0 篇 · 上次发现 今天 11:30 · 发现 20 篇 · 上次入库 今天 11:30 · 正文入库 4 篇"}],
     "snapshot_0_new": [ROUND1, {
-        "summary_line": "上次：今天 10:00 · 新增 0 篇 · 还剩 0 篇",   # same glue, but 0 + 0 reads the same either way
-        "row_desc": "上次：今天 10:00 · 新增 0 篇 · 还剩 0 篇 · 上次发现 今天 10:00 · 发现 0 篇 · 正文入库 0 篇"}],
+        "summary_line": "上次：今天 11:30 · 按名单补抓 · 新增 0 篇 · 还剩 0 篇",   # the 11:30 round is now visible too
+        "row_desc": "上次：今天 11:30 · 按名单补抓 · 新增 0 篇 · 还剩 0 篇 · 上次发现 今天 10:00 · 发现 0 篇 · 正文入库 0 篇"}],
     "no_history_snapshot_4_new": [{
-        "summary_line": "新增 4 篇 · 还剩 0 篇",                        # no 「上次」 at all: no false pairing, but no time either
-        "row_desc": "新增 4 篇 · 还剩 0 篇 · 发现 0 篇 · 上次入库 今天 11:30 · 正文入库 4 篇"}],
+        "summary_line": "上次：今天 11:30 · 按名单补抓 · 新增 4 篇 · 还剩 0 篇",   # no list read ever: still gets its own time
+        "row_desc": "上次：今天 11:30 · 按名单补抓 · 新增 4 篇 · 还剩 0 篇 · 发现 0 篇 · 上次入库 今天 11:30 · 正文入库 4 篇"}],
     "restricted_snapshot_4_new": [ROUND1, None],   # filled in by the test below (label comes from the problems registry)
 }
 
@@ -151,16 +152,26 @@ def test_issue10_pins_current_settings_text(name, clock, tmp_path):
         assert sync["finished_at"] == t2 and sync["updated_at"] == t2
         assert sync["snapshot_only"] is True and sync["list_read"] is False and sync["end_reason"] == "completed"
         assert sync["last_list_read_at"] == t1 and sync["last_ingested_at"] == t2 and sync["body_saved_count"] == 4
-        assert sync["message"] == "未读收藏列表，按名单补抓"   # present in the summary but not shown when the summary line exists
+        assert sync["message"] == "未读收藏列表，按名单补抓"   # the row now says 「按名单补抓」 itself
     if name == "restricted_snapshot_4_new":
         assert sync["state"] == "blocked" and sync["last_success"] == t1 and sync["new"] == 4
-        assert last["summary_line"] == "上次：今天 10:00 · 新增 4 篇 · 还剩 0 篇"
+        assert last["summary_line"] == "上次：今天 11:30 · 按名单补抓 · 新增 4 篇 · 还剩 0 篇"
         # the row gets a state head here (label / message), so the line is at least prefixed with 「暂缓 / 要验证」
-        assert last["row_desc"].endswith("上次：今天 10:00 · 新增 4 篇 · 还剩 0 篇 · 上次发现 今天 10:00 · 发现 0 篇 · 上次入库 今天 11:30 · 正文入库 4 篇")
+        assert last["row_desc"].endswith("上次：今天 11:30 · 按名单补抓 · 新增 4 篇 · 还剩 0 篇 · 上次发现 今天 10:00 · 发现 0 篇 · 上次入库 今天 11:30 · 正文入库 4 篇")
         assert last["row_desc"].split(" · ")[0] in (sync["label"], sync["message"]) and sync["label"]
 
 
-@pytest.mark.xfail(strict=True, reason="issue #10: 「上次」 time is round 1's list read, 「新增 4 篇」 is round 2's snapshot backfill")
 def test_issue10_summary_line_time_and_count_come_from_the_same_round(clock, tmp_path):
     line = run_scenario("snapshot_4_new", clock, tmp_path)[-1]["summary_line"]
     assert not ("上次：今天 10:00" in line and "新增 4 篇" in line), line
+
+
+def test_issue10_failed_snapshot_round_keeps_last_success(tmp_path):
+    """A failed round may not carry a result (sync_state only rewrites `new` when it has a payload), so the
+    snapshot wording is limited to ready / blocked: a failed snapshot round still dates the line by last_success."""
+    t1, t2 = T1.astimezone().isoformat(), T2.astimezone().isoformat()
+    sync = {"state": "failed", "snapshot_only": True, "list_read": False, "last_success": t1, "finished_at": t2,
+            "updated_at": t2, "new": 4, "deferred": 0}
+    now = (T2 + timedelta(minutes=1)).astimezone().isoformat()
+    got = _render([{"name": "failed", "now": now, "raw": None, "sum": {"sync": sync}}], tmp_path)["failed"]
+    assert got["summary_line"] == "上次：今天 10:00 · 新增 4 篇 · 还剩 0 篇"
