@@ -32,13 +32,17 @@ function load() {
 }
 
 function pureTests(P) {
-  const now = Date.now();
+  const now = new Date(2026, 11, 23, 12, 0).getTime();
   const until = new Date(now + 3 * 3600000).toISOString();
   // ⑤ 分范围说
   assert.deepEqual([...P.restrictionLines({ restrictions: [{ scope: 'favorites', code: 'CAPTCHA_REQUIRED' }] }, now)],
     ['收藏同步暂缓（待过滑块）· 单篇导入与本地浏览正常']);
   const c = P.restrictionLines({ restrictions: [{ scope: 'comments', code: 'SUB_COMMENTS_COOLDOWN', until }] }, now)[0];
   assert.match(c, /^评论展开冷却中（到 今天 \d\d:\d\d）· 正文与首屏评论照常$/);
+  const late = new Date(2026, 11, 23, 23, 30).getTime();
+  const next = new Date(late + 3 * 3600000).toISOString();
+  assert.equal(P.restrictionLines({ restrictions: [{ scope: 'comments', code: 'SUB_COMMENTS_COOLDOWN', until: next }] }, late)[0],
+    '评论展开冷却中（到 12/24 02:30）· 正文与首屏评论照常');
   assert.match(P.restrictionLines({ restrictions: [{ scope: 'global', code: 'ACCOUNT_RISK' }] }, now)[0], /^账号全局受限：被跳到登录 \/ 安全页（风控）/);
   assert.match(P.restrictionLines({ restrictions: [{ scope: 'global', code: 'CAPTCHA_REQUIRED' }] }, now)[0], /^账号全局受限：小红书要求验证/);
   assert.match(P.restrictionLines({ restrictions: [{ scope: 'global', code: 'NOT_LOGGED_IN' }] }, now)[0], /登录已失效/);
