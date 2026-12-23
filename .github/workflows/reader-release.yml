@@ -4,6 +4,9 @@
 #   go vet，交叉编译 Windows x64 的 link-brain-reader.exe + relatedfile.exe，连同两份许可证打成 zip，算 sha256，发成 GitHub Release。
 # 怎么用：打一个 `reader-v<版本>` 标签推上来（或在 Actions 页手动跑、填版本号）。发完把 Release 里的下载地址和 sha256
 #   填进 link_brain/sources/xiaohongshu/reader_install.py 的 RELEASE_URL / RELEASE_SHA256（另一个小提交），插件引导的「下载读取组件」才能点。
+# 三条路（1223 #6）：① 手动跑、不勾 publish（默认）= 只出候选包：编译 + 打包 + 核对文件，传成 Actions artifact，不建标签、不发 Release；
+#   ② 手动跑并勾上 publish = 正式发：标签由 action 建在本次提交上；③ 推 `reader-v*` 标签 = 正式发（和以前一样）。
+#   候选包要登录 GitHub 才能下，不能当匿名安装源；notes.md 里的下载地址是正式发之后才有效的地址。
 # 不做什么：不跑上游的 Go 测试（一部分要真浏览器）；不发 macOS / Linux（KNOWN_NAMES 已经认不带 .exe 的名字，以后要发只加一个 matrix 项）。
 name: reader-release
 
@@ -15,16 +18,34 @@ on:
       version:
         description: "版本号（如 0.2.0；产出标签 reader-v<版本>）"
         required: true
+      publish:
+        description: "正式发布（建标签 + 发 Release）。不勾 = 只构建候选包，传成 Actions artifact"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   build:
-    name: 编译读取组件（windows/amd64）并发 Release
+    name: 编译读取组件（windows/amd64），正式模式发 Release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # 推标签 = 正式发；手动跑只有勾了 publish 才发，默认只出候选包（见文件头「三条路」）
+      - name: 发布模式
+        id: mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.publish }}" = "true" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "模式：正式发布"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "模式：只构建候选包（不建标签、不发 Release）"
+          fi
 
       - name: 版本号与上游基线
         id: meta
@@ -116,7 +137,48 @@ jobs:
           MD
           cat dist/notes.md
 
+      # 两种模式都核：zip / sha256 / 说明三件在、校验和对得上、zip 里两个 exe + 两份许可证 + VERSION.txt 都在
+      - name: 核对产物齐全
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="${{ steps.meta.outputs.asset }}"
+          for f in "dist/$asset" "dist/$asset.sha256" dist/notes.md; do
+            [ -s "$f" ] || { echo "::error::缺文件或为空：$f"; exit 1; }
+          done
+          (cd dist && sha256sum -c "$asset.sha256")
+          listing="$(unzip -Z1 "dist/$asset")"
+          for f in link-brain-reader.exe relatedfile.exe LICENSE-xiaohongshu-mcp.txt LICENSE-headless_browser.txt VERSION.txt; do
+            grep -qx "$f" <<<"$listing" || { echo "::error::zip 里缺 $f"; exit 1; }
+          done
+          echo "产物齐全：$asset（$(wc -c < "dist/$asset") 字节）"
+
+      - name: 上传候选包（Actions artifact，不是 Release）
+        if: steps.mode.outputs.publish != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: reader-candidate-${{ steps.meta.outputs.version }}
+          path: |
+            dist/${{ steps.meta.outputs.asset }}
+            dist/${{ steps.meta.outputs.asset }}.sha256
+            dist/notes.md
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 候选包摘要
+        if: steps.mode.outputs.publish != 'true'
+        shell: bash
+        run: |
+          {
+            echo "### 读取组件候选包 ${{ steps.meta.outputs.version }}（未发布）"
+            echo
+            echo "- 没建标签、没发 Release；文件在本次运行的 artifact \`reader-candidate-${{ steps.meta.outputs.version }}\`（保留 14 天，要登录 GitHub 才能下）"
+            echo "- \`notes.md\` 里的下载地址要等正式发布后才有效；候选包不能当匿名安装源"
+            echo "- 核过：zip / sha256 / 说明三件齐，校验和对得上，zip 内两个 exe、两份许可证和 VERSION.txt 都在"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: 发 Release
+        if: steps.mode.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
