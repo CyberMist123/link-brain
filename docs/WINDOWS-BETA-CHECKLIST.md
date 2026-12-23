@@ -1,17 +1,83 @@
-# Windows 安装与排障指南（Beta）
+# Windows 安装与排障指南（桌面预览版）
 
-给第一次在 Windows 上用 Link Brain 的普通用户照着走，不需要会写代码。起点：**Windows 10 / 11 x64、标准用户（非管理员）、没装 Python、没配任何 AI 模型**。
+**首次安装请走下面的源码路线。** 目前公开仓没有配套发布包。安装器直接从项目安装依赖、编译读取组件、复制插件，不依赖尚未发布的三个下载地址。支持 Windows 10 / 11 x64。若只是试用，建议新建隔离收藏库。
 
-每条后面的记号说明信息来源：
+## 1. 用 AI 或 PowerShell 安装
 
-- **［代码］** 对照当前分支源码和界面核过，程序里就是这样写的。
-- **［待验］** 代码里有，但还没有在干净真机或正式候选包上走通；或者目前没有实测记录。照着走如果和写的不一样，直接记下来反馈。
+可以把 [README 里的安装请求](../README.md#让-ai-帮你安装) 交给能在本机使用终端的 AI。让它在当前 Windows 用户下操作，不要把登录信息或 AI 密钥发到对话里。
 
-这份指南本身还没在干净 Windows 真机上从头走完一遍，不代表「已验收通过」。README「快速开始」开头的「普通用户（Windows）」一段就是这里第 1 节的简写；它下面的「开发者：从源码安装」（clone 仓库 + pip）是另一条路，普通用户不用走。
+### 先检查工具
 
----
+需要 [Obsidian](https://obsidian.md/download) 1.5 以上、[Git](https://git-scm.com/downloads/win)、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和 [Go](https://go.dev/dl/) 1.24 以上。uv 会准备 Python 3.12；不需要另装 Node、Dataview 或系统 Python。第一次下载有数百 MB，需能访问 GitHub、Python 包源和 Go 模块源。
 
-## 1. 安装（不用装 Python，不用装 Dataview）
+```powershell
+git --version
+uv --version
+go version
+```
+
+先关闭要安装到的 Obsidian 库。在有写权限的目录运行下面两行。**如果克隆失败，请先解决下载问题，不要接着运行后面的命令。**
+
+```powershell
+git clone --depth 1 --branch main https://github.com/CyberMist123/link-brain.git LinkBrain
+if ($LASTEXITCODE -eq 0) { Set-Location -LiteralPath .\LinkBrain }
+```
+
+### 两种装法只选一种
+
+**方式 A · 新建独立收藏库（推荐）**
+
+```powershell
+.\scripts\install-windows.ps1
+```
+
+完成后打开 `LinkBrain\vault`，不要选上一级源码目录。插件会从上一级查找程序和 `.venv`。保留整个 LinkBrain 文件夹，不能只搬走 vault。
+
+**方式 B · 第一次装到已有的 Obsidian 库**
+
+先确认库已用 Obsidian 打开过，目录内存在 `.obsidian`，并备份好自己的资料。把例子换成库根目录，不要填插件目录。使用自定义配置目录的库不适用本脚本。
+
+```powershell
+.\scripts\install-windows.ps1 -Vault 'D:\我的笔记'
+```
+
+插件写入该库的 `.obsidian\plugins\link-brain-actions`，后端安装到当前用户的 `%USERPROFILE%\.link-brain\py`。两种方式都把两个读取程序放在 `%USERPROFILE%\.link-brain\bin`，使用可编辑安装，请保留源码。已配置 `LINK_BRAIN_HOME` 时以该目录为准。
+
+### 怎样知道成功了
+
+1. 终端应显示后端版本、核心依赖检查成功和 `Installed`。脚本检查 `link-brain-reader.exe` 和 `relatedfile.exe` 可找到，不会启动它们或登录账号。
+2. 确认目标库的 `.obsidian\plugins\link-brain-actions` 下有 `main.js`、`manifest.json` 和 `styles.css`。首次安装不需要复制任何人的 `data.json`。
+3. 打开 Obsidian，选择脚本输出的库。确认信任来源后，在「设置 → 第三方插件」启用 **Link Brain Actions**。到插件「06 修复」检查程序状态。需要本地识字时按界面提示准备识别模型。
+4. 在「01 账号登录」由本人扫码。确认账号正确后，先导入一篇或点一次「立即同步」，检查目录、搜索、原文以及重开后的结果。登录、同步和定时任务不在脚本的执行范围内。
+
+### AI 交付前怎么核对
+
+在源码目录下执行。新库用第一行，指定已有库时改用第二行对应的路径（如果设置过 LINK_BRAIN_HOME，按该值调整）。
+
+```powershell
+$python = ".\.venv\Scripts\python.exe"
+# $python = "$HOME\.link-brain\py\Scripts\python.exe"
+& $python -m link_brain version
+& $python -m link_brain setup check --components core
+& $python -m link_brain reader status
+```
+
+版本要与插件 manifest.json 一致，核心检查应返回 all_ready 为 true，读取组件应同时列出 reader 和 relatedfile 的路径。以上只检查安装结果，登录和同步仍需本人验收。
+
+### 安装卡住时
+
+| 现象 | 处理 |
+|---|---|
+| 找不到 git、uv 或 go | 补齐对应工具，重新打开 PowerShell 后重试版本命令。 |
+| 脚本被系统策略阻止 | 不要关闭安全策略。让管理员确认允许运行的方式，或让 AI 阅读脚本后逐步执行获准的安装命令。 |
+| Existing installation / existing configuration | 检出了原有程序或配置。先确认当前库与后端位置，不要删除原目录。脚本用于首次安装，不负责覆盖升级。 |
+| 下载或编译中断 | 保留终端最后的错误行。先确认对应下载源可用，在同一源码目录重试；若已检测到安装，请先检查具体完成到哪一步。 |
+| 插件仍要求下载后端 | 检查库路径与脚本输出是否一致。新库要保留上一级源码和虚拟环境。已有库检查当前用户和后端路径。 |
+| GitHub 下载返回 404 | 源码安装不需要 Release。只有主包和读取组件均已发布后，才能使用下方的插件自动下载流程。 |
+
+### 发布包安装（仅在两个 Release 均可用后）
+
+先到 [Releases](https://github.com/CyberMist123/link-brain/releases) 确认主版本 `v*` 包含插件三件套、wheel 和 `requirements.lock`，并有该版本匹配的 `reader-v*`。已通过源码安装的用户跳过本节。下文的「代码」表示程序已有该逻辑，「待验」表示仍需实际环境验证。
 
 1. 到 GitHub 的 **Releases** 页，从**同一个** `v<版本>` Release 下载三个文件：`main.js`、`manifest.json`、`styles.css`。［代码：发布工作流会把这三个插件文件一起挂在 `v*` 的 Release 上］
    - 三个文件必须来自同一个版本，不要混着放。

@@ -6,7 +6,33 @@
 
 另有可选的 **B 站收藏**、**个人 Wiki**、**分类 wiki** 和 **目录编排**，默认关闭，在设置「03 目录与批注 → ＋ 其他功能」里打开。数据全在本地，不配任何 AI key 也能归档、浏览、搜索。
 
-> **当前状态：开发者预览版，只在 Windows 10 / 11 上实测过。** 不用先装 Python 或 Dataview，插件会自己装后端和读取组件，步骤见 [Windows 安装与排障指南](docs/WINDOWS-BETA-CHECKLIST.md)。还没在干净的陌生电脑上走完「扫码 → 同步 → 定时过夜」全程，遇到问题欢迎开 issue。
+> **Windows 桌面预览版 · 0.2.6**　目前从源码安装。公开仓还没有配套的 Release，单独复制插件会缺少后端和读取组件。
+
+## 让 AI 帮你安装
+
+把下面这段复制给能在你电脑上执行命令的 AI。只想试用的话，直接用默认的新库。
+
+```text
+请帮我在 Windows 上安装 Link Brain。
+仓库 https://github.com/CyberMist123/link-brain
+先读 main 分支的 docs/WINDOWS-BETA-CHECKLIST.md 和 scripts/install-windows.ps1。
+请检查 Obsidian、Git、uv、Go 1.24+。缺系统工具时先告诉我，别自行改安全设置。
+克隆 main，在一个新的独立收藏库里运行安装脚本，安装 Python 依赖、读取组件和 Obsidian 插件。
+如果我指定了现有库，请用 -Vault 指向它。发现旧安装就停下核对，不覆盖配置或笔记。
+检查后端版本、核心依赖、两个读取程序和插件三件套。告诉我应该打开哪个文件夹、如何启用插件。
+请把信任确认、扫码登录和第一次同步留给我，不要读取密钥或开启定时任务。
+```
+
+自己运行也可以。准备好 **Git、uv、Go 1.24+ 和 Obsidian**，在准备存放项目的目录里打开 PowerShell：
+
+```powershell
+git clone --depth 1 --branch main https://github.com/CyberMist123/link-brain.git LinkBrain
+if ($LASTEXITCODE -eq 0) { .\LinkBrain\scripts\install-windows.ps1 }
+```
+
+看到 **Installed** 后，在 Obsidian 选择「打开文件夹作为仓库」，打开脚本打印的 `LinkBrain\vault`。进入「设置 → 第三方插件」，启用 **Link Brain Actions**。在插件设置中登录，再点「立即同步」。基础归档和搜索不需要 AI 密钥。
+
+[安装到现有库、检查结果和排障](docs/WINDOWS-BETA-CHECKLIST.md) · [查看安装脚本](scripts/install-windows.ps1)
 
 仿生 Steward 会梦见小红书吗？
 
@@ -200,7 +226,7 @@
 
 ### 11. 设置与退出：一页六组，停用即停跑
 
-- 第一次启用，设置页顶部的「懒人安装」会先装好后端（放在 `%USERPROFILE%\.link-brain\`，不改系统 PATH），然后停下等你确认选项；点 **「继续安装」** 才继续。扫码登录后也不会自己开跑，由你点「立即同步」或打开定时。
+- 使用发布包安装时，第一次启用后设置页顶部的「懒人安装」会先装好后端（放在 `%USERPROFILE%\.link-brain\`，不改系统 PATH），然后停下等你确认选项；点 **「继续安装」** 才继续。扫码登录后也不会自己开跑，由你点「立即同步」或打开定时。
 - 一页六组：**01 账号登录** · **02 收藏与同步** · **03 目录与批注** · **04 高级功能**（本地免费功能和可选的 AI 接口、费用）· **05 CLI 与外接 MCP** · **06 修复**（状态检查、问题记录、移除后台任务、脱敏诊断）。
 - 每个功能旁边标价钱：本地 OCR、本地语音免费，要钱的按你库里的实际量估；会花钱、会覆盖的写在按钮上或确认框里。
 - **随时停得掉**：关掉 Obsidian 后定时同步照常跑；在 Obsidian 里停用或卸载插件后，夜跑、B 站定时和远程访问都会自己停、不再用号。想把 Windows 计划任务也删掉，点「06 修复 → 移除后台任务」，收藏和笔记不动。
@@ -229,35 +255,13 @@
 
 ## 快速开始
 
-**普通用户（Windows）**：不用装 Python、Git 或 Dataview。从 [Releases](https://github.com/CyberMist123/link-brain/releases) 的同一个 `v<版本>` 下载 `main.js`、`manifest.json`、`styles.css`，放进 `<你的库>\.obsidian\plugins\link-brain-actions\`，启用插件后照「懒人安装」走。每一步的说明和排障见 [Windows 安装与排障指南](docs/WINDOWS-BETA-CHECKLIST.md)。
-
-### 开发者：从源码安装
-
-准备 **Python 3.11+、Git、Obsidian**（Windows 安装 Python 时勾选「添加到 PATH」）。
-
-```powershell
-git clone https://github.com/CyberMist123/link-brain.git
-cd link-brain
-python -m pip install -e .
-python -m link_brain catalog
-New-Item -ItemType Directory -Force vault/.obsidian/plugins
-Copy-Item -Recurse -Force obsidian-plugins/link-brain-actions vault/.obsidian/plugins/
-```
-
-**Obsidian 设置**
-1. 「打开文件夹作为仓库」，选刚 clone 下来的 **`vault` 文件夹**。
-2. 设置 → 社区插件，启用 **Link Brain Actions**。
-3. 打开插件设置，在顶部「懒人安装」点 **「一键装好 / 跑完」**：按轻量版（不要任何 key）装好缺的 → 确认小红书登录 → 同步 → 认图片里的字 → 整理目录。读取组件还没编好、还没登录的话，用号的几步先跳过，并写明要你做什么；照下面两步做完，扫码成功后自动接着跑。
-
-**读取组件与登录**
-1. Windows：插件「一键装好」会自动下载读取组件的预编译版（GitHub Release `reader-v*`，带 sha256 校验），放进 `%USERPROFILE%\.link-brain\bin\`；命令行是 `link-brain reader install`。其他系统或想自己编译：照 [`reader/README.md`](reader/README.md)（需要 Go 1.24+），或用环境变量 `LINK_BRAIN_XHS_EXE` 指定位置。
-2. 在插件设置「01 账号登录」点 **登录**，用手机小红书扫码。**请用收藏所在的那个号。** 登录会保存下来，过期了才需要再扫。
+首次安装请看[首页安装指令](#让-ai-帮你安装)。已有 Obsidian 库请按[安装指南](docs/WINDOWS-BETA-CHECKLIST.md)选择方式 B。发布包可用前请使用源码安装。
 
 **第一次同步**
 - 打开「LWA收藏目录」，点 **＋** 粘贴分享链接；或点「立即同步」拉取收藏。第一次补历史收藏会分几天完成（每天有上限，同步记录里能看到还剩多少）。
 - 想定时自动同步：设置「收藏与同步 → 自动同步」加一个时间（可以几条一起用），它会自己注册计划任务，关着 Obsidian 也按时跑（电脑要开着）。
 
-命令行做同样的事（找不到 `link-brain` 就换成 `python -m link_brain`）：
+如需使用下方命令，请先进入 LinkBrain 源码目录，使用安装脚本输出的 Python 路径执行 `python -m link_brain` 代替 `link-brain`。使用已有库时先在当前终端将 `$env:LINK_BRAIN_VAULT` 设为库根目录。
 
 ```powershell
 link-brain doctor                      # 检查环境和首次设置
@@ -312,14 +316,14 @@ link-brain nightly                     # 一整套夜跑（同步 → 附件 →
 ## 依赖
 
 **必需**
-- Python 3.11+，以及 `pip install -e .` 自动装上的：`mcp`、`httpx`、`pyyaml`、`pillow`、`pypinyin`、`jieba`、`rapidocr` + `onnxruntime`（本地 OCR）、`rapidfuzz`、`numpy`（向量检索；缺了自动退回关键词）、`pypdfium2` + `python-docx`（附件转 Markdown）、`websockets`（本机语音转写）
+- Python 3.11+，以及 `pip install -e ".[full]"` 自动装上的：`mcp`、`httpx`、`pyyaml`、`pillow`、`pypinyin`、`jieba`、`rapidocr` + `onnxruntime`（本地 OCR）、`rapidfuzz`、`numpy`（向量检索；缺了自动退回关键词）、`pypdfium2` + `python-docx`（附件转 Markdown）、`websockets`（本机语音转写）
 - [Obsidian](https://obsidian.md)
 - 本仓库自带插件 **Link Brain Actions**（`obsidian-plugins/link-brain-actions`，仅桌面端）
-- **link-brain-reader** 读取组件：所有要登录的操作都经过它。由 [xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) 打补丁编译而来，Windows 有预编译版（一键装好自动下载 + sha256 校验），自己编译要 Go 1.24+ 和 Git，步骤见 [`reader/README.md`](reader/README.md)
+- **link-brain-reader** 读取组件：所有要登录的操作都经过它。由 [xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) 打补丁编译而来，源码安装脚本会用 Go 1.24+ 和 Git 编译，步骤见 [`reader/README.md`](reader/README.md)
 
 **可选**
 - `ffmpeg`（放进 PATH）：视频转写、语音提问要用；B 站视频合成音画也要它
-- B 站：`yt-dlp` 随 `pip install -e .` 装上；要字幕和无水印片源，在设置里扫码登录（网页 + 电视端一次扫）
+- B 站：`yt-dlp` 随 `pip install -e ".[full]"` 装上；要字幕和无水印片源，在设置里扫码登录（网页 + 电视端一次扫）
 - [CapsWriter-Offline](https://github.com/HaujetZhao/CapsWriter-Offline)：本机离线语音转写；按住 CapsLock 说话、松开出字（仅 Windows）。设置「04 高级功能」里打开「视频说话转文字」，再点顶部的「一键装好 / 跑完」就会装
 - Obsidian 的 Remotely Save 等同步插件：手机端阅读（建议排除 `.mp4` 和 `_trash`）
 - `pytest`：跑测试（`pip install -e .[dev]`）；页面测试另需 `playwright`
@@ -352,7 +356,7 @@ link-brain nightly                     # 一整套夜跑（同步 → 附件 →
 ## 边界（还没做 / 做不到的）
 
 **安装**
-- 只在 Windows 10 / 11 x64 上实测过。读取组件只有 Windows x64 的预编译版，macOS / Linux 要自己用 Go 编译，定时同步也要自己配。
+- 只在 Windows 10 / 11 x64 上实测过。当前脚本支持 Windows x64。macOS / Linux 需要自行编译读取组件并配置定时同步。
 - 还没在一台没有开发环境的陌生 Windows 上从头走完全流程；BRAT 安装没测过。
 
 **来源**
