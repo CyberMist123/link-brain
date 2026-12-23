@@ -296,6 +296,8 @@ def plan(row: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
             return _run("videos_all", auto=transient)
         if sub in ("NO_SPEECH", "NO_AUDIO"):
             return _run("screen", auto=False)
+        if sub == "META_MISSING":
+            return _manual("这条视频的存档缺 meta.json（原因里写了路径）：从备份找回后下次转写自动接上")
         return _run("transcribe", auto=transient)
     if step == "embed":
         return _run("embed", auto=transient)

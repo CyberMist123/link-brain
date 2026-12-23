@@ -278,7 +278,14 @@ def _transcribe_one(row, *, rescreen=False, deadline=None):
     obj=storage.object_dir(row['source'],row['source_id'])
     output=obj/'derived/transcript.json'
     partial_path=obj/'derived/transcript-partial.json'
-    meta=storage.read_json(obj/'meta.json')
+    try:
+        meta=storage.read_json(obj/'meta.json')
+    except FileNotFoundError:
+        # #7：有索引行、对象目录却缺 meta.json——只记这一条失败，不挡后面的视频；不替用户补、不写 transcript.json
+        missing=(obj/'meta.json').relative_to(storage.vault_root()).as_posix()
+        result={'status':'failed','code':'PERMANENT.META_MISSING','error':f'存档缺 meta.json：{missing}'}
+        _report(row,result)
+        return {'item_id':row['item_id'],'status':'failed','code':result['code'],'error':result['error']}
     manifest=storage.read_json(storage.raw_dir(row['source'],row['source_id'],meta['current_version'])/'manifest.json')
     entry=next((m for m in manifest['media'] if m['role']=='video' and m.get('file')),None)
     duration=_duration(row, meta)

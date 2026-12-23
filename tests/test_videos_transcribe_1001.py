@@ -188,3 +188,24 @@ def test_asr_off_in_settings_is_skipped(video_vault, monkeypatch):
     assert run_once() == 0 and video_vault.calls == []
     rows = [r for r in problems.load() if r["step"] == "videos.transcribe"]
     assert rows and rows[0]["code"] == "SKIPPED.DISABLED"
+
+
+def test_missing_meta_fails_that_item_and_the_batch_goes_on(video_vault):
+    """#7：一条视频有索引行、对象目录却缺 meta.json——只这一条按失败登记（能定位到条目和缺的文件），
+    排在它后面的正常视频照常转写；批次一失败一成功、退出 2。不替用户补 meta.json、不删索引行。"""
+    bad = storage.object_dir("xiaohongshu", "v0")
+    (bad / "raw" / "v0001").mkdir(parents=True)
+    conn = videos.index.connect().conn
+    conn.execute("INSERT INTO objects(rowid, item_id, source, source_id, kind) VALUES(0,'xhs-v0','xiaohongshu','v0','video')")
+    args = SimpleNamespace(target=None, transcribe=True)
+    assert videos.run(args) == 2
+    kinds = args.command_result["kinds"]
+    assert kinds["failed"] == 1 and kinds["first_new"] + kinds["old_first"] == 1 and args.command_result["end_reason"] == "failed"
+    got = {r["item_id"]: r for r in args.command_result["results"]}
+    assert got["xhs-v0"]["status"] == "failed" and got["xhs-v1"]["status"] == "ok"
+    assert video_vault.doc()["status"] == "ok"
+    rows = [r for r in problems.load() if r["step"] == "videos.transcribe"]
+    assert len(rows) == 1 and rows[0]["item_id"] == "xhs-v0" and rows[0]["code"] == "PERMANENT.META_MISSING"
+    assert "xiaohongshu/v0/meta.json" in rows[0]["reason"]
+    assert not (bad / "meta.json").exists() and not (bad / "derived").exists()
+    assert conn.execute("SELECT count(*) FROM objects").fetchone()[0] == 2

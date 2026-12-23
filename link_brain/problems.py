@@ -200,6 +200,8 @@ STATE_REGISTRY: dict[str, dict[str, str]] = {
     "PERMANENT.NO_AUDIO": dict(where="list", label="视频没有音轨", hover="没有可转写的声音，画面上也没认出字幕", group="gave_up"),
     "PERMANENT.NOTE_DAMAGED": dict(where="list", label="笔记页被改坏", hover="{reason}；一天没动会自动按存档恢复（改坏的那版存了快照，可撤销）", group="gave_up"),
     "PERMANENT.NO_SPEECH": dict(where="list", label="视频里没人说话", hover="只有背景音乐或环境声，画面上也没认出字幕", group="gave_up"),
+    # #7：视频有索引行、存档目录却缺 meta.json——这一条转不了（不替用户补），整批照跑
+    "PERMANENT.META_MISSING": dict(where="list", label="视频存档缺文件", hover="{reason}（从备份找回后下次转写自动接上）", group="gave_up"),
     # 1008：补查判定「原帖打不开」只上卡片、不进问题列表（作者：没人声的不是问题）；分不清删了还是仅作者可见，别直说「已删除」
     "PERMANENT.NOTE_GONE": dict(where="card", label="原帖打不开", hover="原帖打不开（可能已删或仅作者可见），本地存档还在", group="gave_up"),
     "PERMANENT.MODEL_OUTPUT_INVALID": dict(where="card", label="AI 结果不可用", hover="{reason}", group="gave_up"),
