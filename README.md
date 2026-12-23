@@ -1,10 +1,31 @@
 # Link Brain
 
+[中文安装指南](#安装插件) · [隐私与安全](#隐私与安全) · [Download the Windows preview](https://github.com/CyberMist123/link-brain/releases/tag/0.2.6)
+
+**Link Brain Actions** archives your Xiaohongshu favorites in an Obsidian vault. Browse saved posts, images, videos and comments, search locally, or ask an optional AI provider a question and follow the citations back to your notes. Archiving and keyword search work without an AI key.
+
+## Getting started
+
+The desktop preview targets **Windows x64**. The interface is primarily in Chinese. Try an empty vault first and keep a backup before using bulk actions.
+
+1. Extract the plugin ZIP from the release above. Put the folder containing `main.js` at `.obsidian/plugins/link-brain-actions/` in your vault.
+2. Restart Obsidian and enable **Link Brain Actions** under **Settings → Community plugins**. On first use, setup can download and run uv, Python, the backend and its dependencies from GitHub and Python package sources. Allow several hundred MB for downloads.
+3. Open the plugin settings, check the archive location and choose **继续安装** (Continue setup) to finish installing components including the reader. Sign in to the source platform and select **立即同步** (Sync now).
+
+## Permissions and data sharing
+
+- **Files and processes.** The plugin can access files outside the vault and run commands with your user permissions. It uses PowerShell during setup, starts local programs to fetch and index posts, and keeps tools and configuration under `%USERPROFILE%\.link-brain` by default. It lists vault files to locate the catalog and lets you choose additional folders to share.
+- **Clipboard and preferences.** Import from clipboard reads text. Copy commands write text or images. Browser local storage remembers layout preferences such as the side panel width.
+- **Network and accounts.** Sync contacts Xiaohongshu or, optionally, Bilibili and their media servers. The reader keeps a local login session. Protect your browser profile and plugin settings. API keys saved in the plugin's `data.json` can travel with a vault backup or sync.
+- **Optional services.** AI features can send questions, note text, images or audio to your configured providers and may incur charges. Connected MCP clients can read shared content, including folders you select outside the vault. Remote MCP is off by default. Review access before connecting a client.
+
+## 中文介绍
+
 **把小红书收藏变成你电脑里一座搜得到、问得动、下架也不丢的个人知识库。**
 
 收藏的笔记整篇存进 Obsidian：原文、原图、视频、评论区（含楼中楼、评论图、语音评论）、附件原件；图里的字、视频里的话和字幕、PDF / Word 附件变成可搜索的文字；然后直接问「我收藏过的那些里怎么说」——回答每一句都带出处，点开就是原文。
 
-另有可选的 **B 站收藏**、**个人 Wiki**、**分类 wiki** 和 **目录编排**，默认关闭，在设置「03 目录与批注 → ＋ 其他功能」里打开。数据全在本地，不配任何 AI key 也能归档、浏览、搜索。
+另有可选的 **B 站收藏**、**个人 Wiki**、**分类 wiki** 和 **目录编排**，默认关闭，在设置「03 目录与批注 → ＋ 其他功能」里打开。归档保存在本机，不配任何 AI key 也能归档、浏览、搜索。
 
 > **Windows x64 桌面预览版 · 0.2.6**　[下载插件 ZIP](https://github.com/CyberMist123/link-brain/releases/download/0.2.6/link-brain-actions-0.2.6.zip) · [版本说明和已知问题](https://github.com/CyberMist123/link-brain/releases/tag/0.2.6)
 
@@ -404,7 +425,10 @@ link-brain nightly                     # 一整套夜跑（同步 → 附件 →
 
 ## 隐私与安全
 
-- 数据都在你自己的电脑上（`vault/`）。只有你在设置里配置的模型接口会收到内容，而且问答只发检索挑出来的片段。
+- **文件与进程**　插件有当前用户权限，可读写库外文件、运行命令。安装时会调用 PowerShell，归档和索引由本地程序执行，工具和配置默认保存在 `%USERPROFILE%\.link-brain`。插件会列出库内文件以定位目录页、供你选择共享文件夹。
+- **剪贴板与偏好**　从剪贴板导入时读取文字，复制时写入文字或图片。侧栏宽度等界面偏好保存在 localStorage。
+- **联网与凭据**　同步会访问小红书、可选的 B 站及相应媒体服务器。请保护登录状态和插件设置，备份或同步库时注意 `data.json` 可能包含密钥。
+- **可选数据共享**　AI 功能可把问题、笔记内容、图片或音频发送给配置的服务商，可能产生费用。MCP 客户端能读取授权范围内的内容，包括你主动添加的库外文件夹。远程 MCP 默认关闭。
 - `vault/`、`.env`、`*.local.*`、`cookies.json`、`.link-brain/` 都在 `.gitignore` 里。Key、cookie、token、抓下来的数据都不该进仓库。
 - 仓库带一个推送前的隐私闸（`.githooks/pre-push`）：`git config core.hooksPath .githooks` 启用后，疑似密钥和你自己列出的私人字样会被拦下。
 - B 站的登录 cookie 和电视端 token 存在 `~/.link-brain/bilibili/`（不在库里、不进仓库），程序不打印它们的值。
