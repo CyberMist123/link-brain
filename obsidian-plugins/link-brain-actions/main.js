@@ -14837,12 +14837,11 @@ var require_backend_install = __commonJS({
     };
     var PYTHON_VERSION = "3.12";
     var BACKEND_RELEASE = {
-      version: "0.2.5",
-      wheelUrl: "https://github.com/CyberMist123/link-brain/releases/download/v0.2.5/link_brain-0.2.5-py3-none-any.whl",
-      wheelSha256: "62e3814db979f7552f6bd38cc473d5e4d52f8be725238a520829c74090266a2e",
-      // Release v0.2.5 的 SHA256SUMS（1103：本机下载核对过；lock 带 ocr/bilibili/docs）
-      lockUrl: "https://github.com/CyberMist123/link-brain/releases/download/v0.2.5/requirements.lock",
-      lockSha256: "0be8924441148d58d82a2bf764b5e2967f50d26c00c70a7bd4d5cc005d8504cc"
+      version: "0.2.6",
+      wheelUrl: "https://github.com/CyberMist123/link-brain/releases/download/v0.2.6/link_brain-0.2.6-py3-none-any.whl",
+      wheelSha256: "f50b4f675e498e4c11ad1396056d1092adce26bb49c3bdfe28995485942d6497",
+      lockUrl: "https://github.com/CyberMist123/link-brain/releases/download/v0.2.6/requirements.lock",
+      lockSha256: "6d6fab4f5b286e08f910bcce3736c213e51463b298a816c7ef90c45a077e77d4"
     };
     var BACKEND_EXTRAS = ["ocr", "bilibili", "docs"];
     var STAGES = [["uv", "准备安装工具 uv"], ["python", "准备 Python " + PYTHON_VERSION], ["venv", "建后端环境"], ["install", "安装 link-brain"], ["check", "自检"]];
@@ -15148,7 +15147,7 @@ var require_backend_install = __commonJS({
             "-Command",
             `Expand-Archive -LiteralPath ${ps(archive)} -DestinationPath ${ps(binDir)} -Force`
           ], { timeoutMs: 5 * 6e4 });
-          if (r.code !== 0) r = await runImpl("tar", ["-xf", archive, "-C", binDir], { timeoutMs: 5 * 6e4 });
+          if (r.code !== 0 || !fs2.existsSync(path2.join(binDir, "uv.exe"))) r = await runImpl("tar", ["-xf", archive, "-C", binDir], { timeoutMs: 5 * 6e4 });
         } else r = await runImpl("tar", ["-xf", archive, "-C", binDir], { timeoutMs: 5 * 6e4 });
       } else {
         r = await runImpl("tar", ["-xzf", archive, "-C", binDir, "--strip-components=1"], { timeoutMs: 5 * 6e4 });
@@ -15260,8 +15259,8 @@ var require_backend_install = __commonJS({
         const asset = uvRelease ? uvRelease.asset : uvAsset(platform, arch);
         const uv = uvExe(home, platform);
         const curDir = managedDir(home);
-        const targetDir = upgrade ? path2.join(home, `${MANAGED_DIRNAME}-${release.version}`) : curDir;
-        let haveBackend = fs2.existsSync(venvBackend(curDir, platform));
+        let targetDir = upgrade ? path2.join(home, `${MANAGED_DIRNAME}-${release.version}`) : curDir;
+        const haveBackend = fs2.existsSync(venvBackend(curDir, platform));
         const relocate = async () => {
           if (plugin && typeof plugin.locateCollection === "function") {
             try {
@@ -15281,17 +15280,12 @@ var require_backend_install = __commonJS({
             return { ok: true, code: "", message: "后端已经装好" + (c2.version ? `（${c2.version}）` : ""), dir: curDir, python: c2.python, exe: c2.exe, stages };
           }
           if (!insideManaged(home, curDir)) return bad("check", c2);
-          progress("check", { state: "failed", text: "已有的后端跑不起来，删掉重装：" + c2.message });
-          try {
-            fs2.rmSync(curDir, { recursive: true, force: true });
-          } catch (e) {
-            return bad("check", fail("PERMANENT.BAD_PACKAGE", "坏掉的后端目录删不掉，没法重装（" + e.message + "）：关掉占着它的程序再点一次，或手动删除 " + curDir));
-          }
+          progress("check", { state: "failed", text: "原后端自检未通过，保留原目录并另装：" + c2.message });
+          targetDir = fs2.mkdtempSync(path2.join(home, MANAGED_DIRNAME + "-repair-"));
           for (const [st] of STAGES.slice(0, 4)) progress(st, { state: "running", text: "" });
-          haveBackend = false;
           return null;
         };
-        if (!upgrade && haveBackend) {
+        if (haveBackend && (!upgrade || path2.resolve(targetDir) === path2.resolve(curDir))) {
           const r = await checkExisting();
           if (r) return r;
         }
@@ -15343,9 +15337,11 @@ var require_backend_install = __commonJS({
         if (py.code !== 0) return bad("python", fail(/download|fetch|connect|timed out|dns/i.test(py.err + py.out) ? "TRANSIENT.NETWORK" : "PERMANENT.BAD_PACKAGE", `装 Python ${pythonVersion} 没成功：` + lastLine(py)));
         progress("python", { state: "ok", text: `Python ${pythonVersion} 就绪` });
         progress("venv", { text: `uv venv ${targetDir}` });
-        const vv = await runImpl(uv, ["venv", targetDir, "--python", pythonVersion, "--seed", "--quiet"], { env: uvEnvironment, timeoutMs: 5 * 6e4 });
-        if (vv.code !== 0) return bad("venv", fail("PERMANENT.BAD_PACKAGE", "建后端环境没成功：" + lastLine(vv)));
         const pyExe = venvPython(targetDir, platform);
+        if (!fs2.existsSync(pyExe) || !fs2.existsSync(path2.join(targetDir, "pyvenv.cfg"))) {
+          const vv = await runImpl(uv, ["venv", targetDir, "--python", pythonVersion, "--seed", "--quiet"], { env: uvEnvironment, timeoutMs: 5 * 6e4 });
+          if (vv.code !== 0) return bad("venv", fail("PERMANENT.BAD_PACKAGE", "建后端环境没成功：" + lastLine(vv)));
+        }
         progress("venv", { state: "ok", text: pyExe });
         const dl = path2.join(home, "downloads");
         const lockFile = path2.join(dl, `requirements-${release.version}.lock`), wheelFile = path2.join(dl, path2.basename(new URL(release.wheelUrl).pathname));

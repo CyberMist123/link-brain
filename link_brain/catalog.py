@@ -551,8 +551,14 @@ def _collect_one(vault: Path, source: str, obj_dir: Path, big_cats: list[tuple[s
     data = extracted.get("data") if isinstance(extracted.get("data"), dict) else None
     summary = (data or {}).get("summary") or ""
     visible = meta.get("visible_note")
+    from .render import find_visible_by_item_id, frontmatter_item_id
+    visible_text = (vault / visible).read_text(encoding="utf-8") if visible and (vault / visible).is_file() else None
+    iid = meta.get("item_id")
+    if visible and iid and (visible_text is None or frontmatter_item_id(visible_text) not in (None, "", iid)):
+        found = find_visible_by_item_id(iid, vault.joinpath(*storage.VISIBLE_SUBDIR[:1]))
+        visible = found[0].relative_to(vault).as_posix() if found else None
+        visible_text = found[0].read_text(encoding="utf-8") if found else None
     tags = _note_tags(vault, visible)
-    visible_text = (vault / visible).read_text(encoding='utf-8') if visible and (vault / visible).is_file() else None
     if not tags and 'tags' not in parse_frontmatter(visible_text):
         # 没渲染出可见笔记时退回 source.json / extracted 的 tag
         source_doc = _load_source(obj_dir, version)
@@ -1191,6 +1197,16 @@ def drop_items(item_ids: list[str], vault: Path | None = None, *, wait_s: float 
                 return False
             data["items"] = [it for it in items if str(it.get("id")) not in gone]
             data["count"] = len(data["items"])
+            data["counts"] = _counts(data["items"])
+            search_path = data_path.parent / SEARCH_NAME
+            if search_path.is_file():
+                search = json.loads(search_path.read_text(encoding="utf-8"))
+                if not isinstance(search, dict) or not isinstance(search.get("items"), dict):
+                    return False
+                for key in gone:
+                    search["items"].pop(key, None)
+                storage.atomic_write_text(search_path, json.dumps(search, ensure_ascii=False, separators=(",", ":")))
+                data.pop("search_hash", None)
             storage.atomic_write_text(data_path, json.dumps(data, ensure_ascii=False, indent=1))
         return True
     except (storage.LockBusy, OSError, ValueError):

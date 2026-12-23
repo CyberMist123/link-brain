@@ -218,12 +218,15 @@ def build_library(monkeypatch, *note_ids: str) -> SimpleNamespace:
             return {"status": "failed", "ocr": "", "error": "OCR 引擎没返回结果"}
         return {"status": "ok", "ocr": spec["ocr"].get(n, ""), "error": None}
 
-    def fake_ffmpeg(args, **kw):   # 抽音轨：只落一个占位文件
+    audio_owner: dict[str, str] = {}   # 临时音轨路径 → 哪篇（RC1 起音轨抽到临时目录，路径里不再带笔记 id）
+
+    def fake_ffmpeg(args, **kw):   # 抽音轨：只落一个占位文件，并记下这条音轨是从哪篇的视频抽的
         Path(args[-1]).write_bytes(b"RIFF")
+        audio_owner[str(args[-1])] = _note_of(args[args.index("-i") + 1])
         return subprocess.CompletedProcess(args, 0, b"", b"")
 
     def fake_asr(path, cfg=None, *, resume=None, deadline=None, on_progress=None):   # 模拟已完成的转写：按「哪篇」给结果
-        spec = NOTES[_note_of(path)]
+        spec = NOTES[audio_owner.get(str(path)) or _note_of(path)]
         if spec.get("asr_fail"):
             return {"status": "failed", "text": "", "code": "TRANSIENT.SERVICE_BUSY", "error": spec["asr_fail"],
                     "engine": "CapsWriter-Offline"}

@@ -118,7 +118,7 @@ const listen = () => new Promise(r => server.listen(0, '127.0.0.1', () => r(`htt
         return { code: 0, out: '', err: '' };
       }
     }
-    // brokenRounds：前几轮自检（version + python --help）都失败（1105：已有后端坏了 → 删掉重装）
+    // brokenRounds：前几轮自检（version + python --help）都失败（1105：已有后端坏了 → 保留原目录并另装）
     if (/^link-brain(\.exe)?$/.test(name) && args[0] === 'version') checkRound++;
     const broken = failAt === 'check' || checkRound <= brokenRounds;
     if (/^link-brain(\.exe)?$/.test(name)) return broken ? { code: -1, out: '', err: 'spawn ENOENT' } : { code: 0, out: 'link-brain 0.2.0\n', err: '' };
@@ -227,8 +227,9 @@ const listen = () => new Promise(r => server.listen(0, '127.0.0.1', () => r(`htt
     brokenRounds = 0;
     assert.equal(fixed.ok, true, JSON.stringify(fixed)); assert.match(fixed.message, /后端装好了/);
     assert.ok(calls.some(c => c[1] === 'pip'), '坏掉的后端：重装');
-    assert.ok(!fs.existsSync(path.join(brokenHome, 'py', 'leftover.txt')), '坏的那份先删干净');
-    assert.ok(pr.some(e => e.stage === 'check' && e.state === 'failed' && /删掉重装/.test(e.text)), '进度里说清是删掉重装');
+    assert.ok(fs.existsSync(path.join(brokenHome, 'py', 'leftover.txt')), '自检异常时保留原后端');
+    assert.notEqual(fixed.dir, path.join(brokenHome, 'py'));
+    assert.ok(pr.some(e => e.stage === 'check' && e.state === 'failed' && /保留原目录并另装/.test(e.text)), '进度里说清是保留原目录并另装');
     assert.equal(pr.filter(e => e.stage === 'check').at(-1).state, 'ok');
     assert.equal(located.length, 1);
   }
@@ -318,6 +319,13 @@ const listen = () => new Promise(r => server.listen(0, '127.0.0.1', () => r(`htt
     assert.ok(cmds[0].includes('-NoProfile') && cmds[0].includes('-NonInteractive'));
     assert.match(cmds[0].at(-1), /^Expand-Archive -LiteralPath '.*d''l.*\.zip' -DestinationPath '.*bin' -Force$/, '单引号转义、-Force 覆盖');
     assert.deepEqual(cmds[1].slice(0, 2), ['tar', '-xf'], 'PowerShell 不行退 tar（Windows 10+ 自带）');
+    const silent = await B.extractUv(path.join(tmp, 'x.zip'), path.join(tmp, 'silent', 'bin'), {
+      platform: 'win32', runImpl: async exe => {
+        if (exe === 'tar') touch(path.join(tmp, 'silent', 'bin', 'uv.exe'));
+        return { code: 0, out: '', err: '' };
+      }
+    });
+    assert.ok(silent.ok, 'PowerShell 成功退出但没解出文件时也退 tar');
     const ex2 = await B.extractUv(path.join(tmp, 'x.zip'), path.join(tmp, 'winhome2', 'bin'), { platform: 'win32', runImpl: async () => ({ code: 1, out: '', err: 'nope' }) });
     assert.equal(ex2.ok, false); assert.equal(ex2.code, 'PERMANENT.BAD_PACKAGE'); assert.match(ex2.message, /解压 uv 没成功：nope/);
     if (P !== 'win32' && spawnSync('tar', ['--version']).status === 0) {

@@ -30,8 +30,8 @@ from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
 
 # 发新版读取组件：跑发布工作流 → 把 Release 说明里的地址和 sha256 填到这里（同一个提交改 CHANGELOG）
-RELEASE_URL = "https://github.com/CyberMist123/link-brain/releases/download/reader-v0.2.0/link-brain-reader-windows-amd64.zip"
-RELEASE_SHA256 = "aa4f9d78a56d58a2a2ecc33ec65c9aaba9291faae1cfbd0eef11f68911ee2c28"
+RELEASE_URL = "https://github.com/CyberMist123/link-brain/releases/download/reader-v0.3.0/link-brain-reader-windows-amd64.zip"
+RELEASE_SHA256 = "b5af9360631f5fdd3fc40414e2a4a9a96722ed3295f6afa9c9fe507eb5f9a595"
 ENV_URL, ENV_SHA256 = "LINK_BRAIN_READER_URL", "LINK_BRAIN_READER_SHA256"
 CONFIG_URL, CONFIG_SHA256 = "reader_release_url", "reader_release_sha256"
 KNOWN_NAMES = ("link-brain-reader.exe", "link-brain-reader", "relatedfile.exe", "relatedfile")

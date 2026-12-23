@@ -1758,6 +1758,12 @@ def render_object(
 
         old_visible = None if target else meta.get("visible_note")
         old_path = storage.vault_root() / old_visible if old_visible else None
+        if old_path is not None and old_path.is_file():
+            owner = owner_item_id(old_path)
+            if owner and owner != meta["item_id"]:
+                old_path = None  # 路径可能已归另一篇，不能拿走它的留言或删除它
+            elif owner and old_path == visible_dir / visible_filename(clean_path.stem, source_id):
+                visible_path = old_path  # 同名项被删除后不要抢占它的恢复位置
         if not target and (old_path is None or not old_path.exists()):
             # 1001（审计 render-8）：meta 记的路径没文件了 = 用户在 Obsidian 里改了名或挪了位置。
             # 先按 frontmatter 的 item_id 在可见目录（含子目录）里找回那份，沿用用户的名字和位置，别另写一份干净的

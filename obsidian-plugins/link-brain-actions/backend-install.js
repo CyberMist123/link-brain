@@ -34,11 +34,11 @@ const PYTHON_VERSION = '3.12';
 // —— LWA 自己的后端发布件（发布工作流由另一个会话在做，按 reader-v0.2.0 的约定：标签 v<版本>，资产 = wheel + 带哈希的 requirements.lock + SHA256SUMS）。
 //    TODO：Release v0.2.0 发出来后回填 wheelSha256 / lockSha256（SHA256SUMS 里的值）。两个哈希为空时 ensureBackend 如实说「后端发布包还没发布」，不装。
 const BACKEND_RELEASE = {
-  version: '0.2.5',
-  wheelUrl: 'https://github.com/CyberMist123/link-brain/releases/download/v0.2.5/link_brain-0.2.5-py3-none-any.whl',
-  wheelSha256: '62e3814db979f7552f6bd38cc473d5e4d52f8be725238a520829c74090266a2e',   // Release v0.2.5 的 SHA256SUMS（1103：本机下载核对过；lock 带 ocr/bilibili/docs）
-  lockUrl: 'https://github.com/CyberMist123/link-brain/releases/download/v0.2.5/requirements.lock',
-  lockSha256: '0be8924441148d58d82a2bf764b5e2967f50d26c00c70a7bd4d5cc005d8504cc',
+  version: '0.2.6',
+  wheelUrl: 'https://github.com/CyberMist123/link-brain/releases/download/v0.2.6/link_brain-0.2.6-py3-none-any.whl',
+  wheelSha256: 'f50b4f675e498e4c11ad1396056d1092adce26bb49c3bdfe28995485942d6497',
+  lockUrl: 'https://github.com/CyberMist123/link-brain/releases/download/v0.2.6/requirements.lock',
+  lockSha256: '6d6fab4f5b286e08f910bcce3736c213e51463b298a816c7ef90c45a077e77d4',
 };
 // 1103 作者：OCR / B 站 / 附件转文字默认一起装（Release 的 lock 带这三个 extra，见 python-release.yml），用户不开的功能只是不显示
 const BACKEND_EXTRAS = ['ocr', 'bilibili', 'docs'];
@@ -242,7 +242,7 @@ async function extractUv(archive, binDir, { platform = process.platform, runImpl
       const ps = (s) => "'" + String(s).replace(/'/g, "''") + "'";
       r = await runImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
         `Expand-Archive -LiteralPath ${ps(archive)} -DestinationPath ${ps(binDir)} -Force`], { timeoutMs: 5 * 60000 });
-      if (r.code !== 0) r = await runImpl('tar', ['-xf', archive, '-C', binDir], { timeoutMs: 5 * 60000 });   // Windows 10+ 自带 bsdtar，也认 zip
+      if (r.code !== 0 || !fs.existsSync(path.join(binDir, 'uv.exe'))) r = await runImpl('tar', ['-xf', archive, '-C', binDir], { timeoutMs: 5 * 60000 });   // Windows 10+ 自带 bsdtar，也认 zip
     } else r = await runImpl('tar', ['-xf', archive, '-C', binDir], { timeoutMs: 5 * 60000 });
   } else {
     r = await runImpl('tar', ['-xzf', archive, '-C', binDir, '--strip-components=1'], { timeoutMs: 5 * 60000 });
@@ -327,13 +327,13 @@ async function ensureBackend(plugin, { onProgress = null, upgrade = false, env =
     const asset = uvRelease ? uvRelease.asset : uvAsset(platform, arch);
     const uv = uvExe(home, platform);
     const curDir = managedDir(home);
-    const targetDir = upgrade ? path.join(home, `${MANAGED_DIRNAME}-${release.version}`) : curDir;
-    let haveBackend = fs.existsSync(venvBackend(curDir, platform));
+    let targetDir = upgrade ? path.join(home, `${MANAGED_DIRNAME}-${release.version}`) : curDir;
+    const haveBackend = fs.existsSync(venvBackend(curDir, platform));
     const relocate = async () => { if (plugin && typeof plugin.locateCollection === 'function') { try { await plugin.locateCollection(); } catch (e) { console.error('[lb] 后端位置没刷新', e); } } };
 
     // 已经装好、不是升级：只自检。
     // 1105（GPT 审查 A1 / A2）：自检过了也要重新定位后端——另一个窗口装好的、或上一次自检暂时没过的，这个窗口 currentBackend() 的
-    // 缓存才会从 missing 变过来；自检没过不再只报同一句：把坏掉的那份（只限 ~/.link-brain 下 py* 目录）删了接着往下重装。
+    // 缓存才会从 missing 变过来；自检没过不再只报同一句：在独立目录重装，自检通过才切换。
     // 返回 {ok:true, …} = 装好了；返回 null = 已删掉、往下重装；其余 = 失败结果
     const checkExisting = async () => {
       for (const [st] of STAGES.slice(0, 4)) progress(st, { state: 'skipped', text: '已经有了' });
@@ -345,14 +345,12 @@ async function ensureBackend(plugin, { onProgress = null, upgrade = false, env =
         return { ok: true, code: '', message: '后端已经装好' + (c.version ? `（${c.version}）` : ''), dir: curDir, python: c.python, exe: c.exe, stages };
       }
       if (!insideManaged(home, curDir)) return bad('check', c);   // 用户自己指的目录（config.json backend_dir）：不替他删
-      progress('check', { state: 'failed', text: '已有的后端跑不起来，删掉重装：' + c.message });
-      try { fs.rmSync(curDir, { recursive: true, force: true }); }
-      catch (e) { return bad('check', fail('PERMANENT.BAD_PACKAGE', '坏掉的后端目录删不掉，没法重装（' + e.message + '）：关掉占着它的程序再点一次，或手动删除 ' + curDir)); }
+      progress('check', { state: 'failed', text: '原后端自检未通过，保留原目录并另装：' + c.message });
+      targetDir = fs.mkdtempSync(path.join(home, MANAGED_DIRNAME + '-repair-'));
       for (const [st] of STAGES.slice(0, 4)) progress(st, { state: 'running', text: '' });
-      haveBackend = false;
       return null;
     };
-    if (!upgrade && haveBackend) {
+    if (haveBackend && (!upgrade || path.resolve(targetDir) === path.resolve(curDir))) {
       const r = await checkExisting();
       if (r) return r;
     }
@@ -405,9 +403,12 @@ async function ensureBackend(plugin, { onProgress = null, upgrade = false, env =
 
     // ③ venv
     progress('venv', { text: `uv venv ${targetDir}` });
-    const vv = await runImpl(uv, ['venv', targetDir, '--python', pythonVersion, '--seed', '--quiet'], { env: uvEnvironment, timeoutMs: 5 * 60000 });
-    if (vv.code !== 0) return bad('venv', fail('PERMANENT.BAD_PACKAGE', '建后端环境没成功：' + lastLine(vv)));
     const pyExe = venvPython(targetDir, platform);
+    // 下载中断或回退后再次升级时，复用已有环境，不清空正在使用或可回退的目录。
+    if (!fs.existsSync(pyExe) || !fs.existsSync(path.join(targetDir, 'pyvenv.cfg'))) {
+      const vv = await runImpl(uv, ['venv', targetDir, '--python', pythonVersion, '--seed', '--quiet'], { env: uvEnvironment, timeoutMs: 5 * 60000 });
+      if (vv.code !== 0) return bad('venv', fail('PERMANENT.BAD_PACKAGE', '建后端环境没成功：' + lastLine(vv)));
+    }
     progress('venv', { state: 'ok', text: pyExe });
 
     // ④ wheel + lock → uv pip install --require-hashes
