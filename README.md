@@ -6,7 +6,15 @@
 
 另有可选的 **B 站收藏**、**个人 Wiki**、**分类 wiki** 和 **目录编排**，默认关闭，在设置「03 目录与批注 → ＋ 其他功能」里打开。数据全在本地，不配任何 AI key 也能归档、浏览、搜索。
 
-> **Windows 桌面预览版 · 0.2.6**　目前从源码安装。公开仓还没有配套的 Release，单独复制插件会缺少后端和读取组件。
+> **Windows x64 桌面预览版 · 0.2.6**　[下载插件 ZIP](https://github.com/CyberMist123/link-brain/releases/download/0.2.6/link-brain-actions-0.2.6.zip) · [版本说明和已知问题](https://github.com/CyberMist123/link-brain/releases/tag/0.2.6)
+
+## 安装插件
+
+1. 建议先用 Obsidian 新建空库。解压 ZIP，把含有 main.js 的 link-brain-actions 文件夹放进库内的 .obsidian/plugins/（没有 plugins 就新建）。
+2. 重启 Obsidian，在设置 → 第三方插件中启用 Link Brain Actions。首次启用会联网下载并运行 uv、Python 和本地后端，安装到用户目录下的 .link-brain。需要访问 GitHub 和 Python 软件包源，下载量可达数百 MB。
+3. 在插件设置查看安装进度，确认选项后点「继续安装」，按提示下载读取组件。登录后点「立即同步」。已有配置时请先核对收藏位置，保留原配置与笔记。
+
+预览版仍有测试失败，建议先用少量样本试用，避免批量删除。以下源码安装仅供开发调试。
 
 ## 让 AI 帮你安装
 
@@ -255,7 +263,7 @@ if ($LASTEXITCODE -eq 0) { .\LinkBrain\scripts\install-windows.ps1 }
 
 ## 快速开始
 
-首次安装请看[首页安装指令](#让-ai-帮你安装)。已有 Obsidian 库请按[安装指南](docs/WINDOWS-BETA-CHECKLIST.md)选择方式 B。发布包可用前请使用源码安装。
+首次安装请看[安装插件](#安装插件)。已有 Obsidian 库请按[安装指南](docs/WINDOWS-BETA-CHECKLIST.md)选择方式 B。
 
 **第一次同步**
 - 打开「LWA收藏目录」，点 **＋** 粘贴分享链接；或点「立即同步」拉取收藏。第一次补历史收藏会分几天完成（每天有上限，同步记录里能看到还剩多少）。
