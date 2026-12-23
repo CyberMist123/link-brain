@@ -19,7 +19,7 @@ const STATUS_TEXT = { ready: '已装好', missing: '还没装', partial: '没装
 const STAGE_MARK = { running: '⟳', ok: '✓', skipped: '–', failed: '✗', waiting: '…', partial: '◐' };   // 1104：partial = 做了一部分   // waiting：小红书等扫码（1103，不算失败）
 const AI_CAP = { ai_text: 'textAI', ai_vision: 'visionAI' };
 // 1212 S6：新库第一次打开不再自动安装并同步——带到「懒人安装」并提示由她点
-const FIRST_RUN_PROMPT = 'Link Brain 还没装好：在设置页「懒人安装」看一眼选项，点「一键装好 / 跑完」开始安装并同步。';
+const FIRST_RUN_PROMPT = 'Link Brain 还差一步：装读取和认字组件，约 1 分钟。';
 // 1010：给新手看的名字（后端 setup plan 的名字是给命令行 / 日志的，这里只换说法）。price：'free' = 本机跑；数组 = setup estimate 的哪几项
 const FEATURE_TEXT = {
   core: { name: '程序本体', short: '程序', desc: '同步、浏览、关键词搜索' },
@@ -296,13 +296,51 @@ module.exports = function homeUI(obsidian, plugin) {
   // —— 一键装好 / 跑完 ——（exclusive：占「正在跑」的互斥位，底部状态栏可停）
   let painters = new Set();
   const repaint = () => { for (const p of painters) { try { p(); } catch (e) { console.error('[lb] 设置页没重画上', e); } } };
-  async function runAll({ quiet = false } = {}) {
+  // 这个收藏库建过目录没有：组件是整台电脑共用的，装好了不等于这个库也好了
+  async function checkLibrary() {
+    const at = libraryKey();
+    let ok = false;
+    try { ok = !!(await plugin.app.vault.adapter.exists(arcPath('catalog-data.json'))); } catch { ok = false; }
+    if (at !== libraryKey()) return checkLibrary();   // 查的时候换了收藏位置：这份不算，重新查
+    const was = S().library;
+    S().library = { at, ok };
+    if (!was || was.at !== at || was.ok !== ok) repaint();
+    return ok;
+  }
+  // 收藏位置能改：结果记着是哪个位置的，换了位置旧的就不算
+  const libraryKey = () => `${plugin.vaultDir || ''}|${arcPath('catalog-data.json')}`;
+  const libraryReady = () => { const l = S().library; return !!(l && l.at === libraryKey() && l.ok); };
+  // 这一轮除了「等登录」还有没有没做成的：总的码是「没登录」时，目录 / 组件也可能同时没成
+  const runFailed = run => !!(run && run.result && ((!run.result.ok && resultKind(run.result.code) !== 'account')
+    || ['catalog_first', 'install', 'catalog'].some(id => run.stages && run.stages[id] && run.stages[id].state === 'failed')));
+  const stepFailedText = run => { const bad = ['catalog_first', 'install', 'catalog'].map(id => run.stages && run.stages[id]).find(s => s && s.state === 'failed'); return bad ? `「${bad.label || '安装'}」这一步没做成` : ''; };
+  async function afterRun() {
+    await checkLibrary();
+    if (!runFailed(S().run)) showCatalogOnce().catch(() => {});
+  }
+  // 新装的库第一次装好，把目录页打开，别停在空白标签页。页面刚写盘、Obsidian 可能还没收进索引，等几秒；没打开就留着下次再试
+  async function showCatalogOnce() {
+    if (!setup().newcomer || setup().catalogShown === libraryKey() || !(await checkLibrary())) return;
+    const ready = () => (plugin.app.vault.getMarkdownFiles?.() || []).some(f => plugin.app.metadataCache?.getFileCache?.(f)?.frontmatter?.['lb-page'] === 'catalog');
+    for (let i = 0; i < 60 && !ready(); i++) await new Promise(r => setTimeout(r, 500));
+    if (!ready()) return;
+    try { if (await plugin.openLibraryPage?.('catalog')) { setup().catalogShown = libraryKey(); save(); } } catch (e) { console.error('[lb] 目录页没打开', e); }
+  }
+  // 连点两次「继续安装」只算一次：存设置那一下是异步的，plugin.running 还没占上
+  async function runAll(opts = {}) {
+    const st = S();
+    if (st.starting) { if (plugin.running) plugin.notify(plugin.busyText(), { kind: 'warn' }); return null; }
+    st.starting = true;
+    try { return await runAllOnce(opts); } finally { st.starting = false; }
+  }
+  async function runAllOnce({ quiet = false } = {}) {
     const st = S();
     if (plugin.running) { plugin.notify(plugin.busyText(), { kind: 'warn' }); return null; }
     // 1103：重启 Obsidian 后接上的那一轮还在后台跑（plugin.running 是空的）——不再起第二轮
     if (resumedRunning()) { plugin.notify('上次启动的懒人安装还在后台跑，进度在设置页「懒人安装」；跑完再点', { kind: 'warn' }); return null; }
     // 1102：还没有后端（新电脑）→ 先自己装（uv → Python → link-brain），装不上就把原因留在这一块，不往下跑
     if (backendMissing()) {
+      st.run = null;   // 上一轮的结果作废，免得装后端没成时还显示旧的那句
       const got = await installBackend({ quiet });
       if (!got || !got.ok) return got;
     }
@@ -343,6 +381,7 @@ module.exports = function homeUI(obsidian, plugin) {
     st.run.state = 'done';
     repaint();
     const res = st.run.result;
+    await afterRun();
     const goCatalog = () => { try { plugin.app.setting?.close?.(); } catch {} plugin.openLibraryPage?.('catalog'); };
     if (!quiet) {
       const kind = resultKind(res.code);
@@ -352,7 +391,8 @@ module.exports = function homeUI(obsidian, plugin) {
         : (res.ok && res.synced) ? [{ label: '去看收藏', run: goCatalog }] : null;
       // 1105（虚拟机截图 26 / 27）：「装好了，还没同步」是成功，不该常驻（以前 kind 一有就 ms:0，盖住设置页导航 40 分钟）；
       // 只有真要人处理（没成）的才常驻到点掉
-      plugin.notify(res.message || (res.ok ? '都跑完了' : '没跑完'), { kind: res.ok ? 'ok' : kind ? 'warn' : 'error', ms: kind && !res.ok ? 0 : undefined, actions });
+      // 1221：新装的库，装好后卡片上就是「去登录小红书」，不再叠一条通知挡住导航
+      if (!(res.ok && setup().newcomer)) plugin.notify(res.message || (res.ok ? '都跑完了' : '没跑完'), { kind: res.ok ? 'ok' : kind ? 'warn' : 'error', ms: kind && !res.ok ? 0 : undefined, actions });
     }
     loadPlan(true).catch(() => {});
     // 1212 S6（astra-design §3.2）：这一轮跑的时候才扫了码（同步那步跳过了）也不再自动再跑一轮——跑完提示里说清，她点「立即同步」
@@ -422,7 +462,7 @@ module.exports = function homeUI(obsidian, plugin) {
       if (!run || !run.resumed || run.state !== 'running') { stop(); return; }
       const state = await readRunState();
       const next = runFromState(state, state ? alive(state.pid) : false);
-      if (!next) return;
+      if (!next || st.run !== run) return;   // 文件变化和定时检查会同时进来：另一个已经接过去了
       next.resumed = true;
       st.run = next;
       plugin.taskChanged?.();   // 1103：状态栏也显示接上的这一轮
@@ -430,6 +470,7 @@ module.exports = function homeUI(obsidian, plugin) {
         stop();
         await dropLegacySyncAfterRun();   // 1212 S6：接上的那一轮跑完也不接着同步
         const res = next.result;
+        await afterRun();
         plugin.notify(res.message || (res.ok ? '都跑完了' : '没跑完'), { kind: res.ok ? 'ok' : res.interrupted ? 'warn' : 'error',
           actions: res.interrupted ? [{ label: '再跑一次', run: () => runAll() }] : null });
         loadPlan(true).catch(() => {});
@@ -488,6 +529,11 @@ module.exports = function homeUI(obsidian, plugin) {
     // 1105（GPT 审查 A4）：上次勾了「视频说话转文字」还没装成（后端没好 / 关了 Obsidian）——接着装
     if (s.asrPending && !(S().asrRun && S().asrRun.state === 'running')) installAsr();
     if (s.firstRunAt) {
+      // 1221 新手实测：装到一半关掉，重开后主界面什么都不说，以为装完了
+      const halfway = s.newcomer && (!(await checkLibrary()) || runFailed(S().run));
+      if (s.newcomer && !halfway) showCatalogOnce().catch(() => {});   // 上次装好了但没来得及打开
+      if (halfway) plugin.notify('上次安装还没做完', { kind: 'warn', ms: 0,
+        actions: [{ label: '继续安装', run: () => { plugin.openSetupPage?.(); runAll().catch(e => console.error('[lb] 接着装没跑起来', e)); } }] });
       // 1212 S6（astra-design §3.2）：旧版本排下的「跑完接着同步」（setup.syncAfterRun）重启后不再补跑——清掉存量，启动零联网
       await dropLegacySyncAfterRun();
       return 'done-before';
@@ -500,13 +546,14 @@ module.exports = function homeUI(obsidian, plugin) {
     const ps = plugin.settings;
     if (!(Array.isArray(ps.catalogCats) && ps.catalogCats.length) && !ps.catalogCatsPreset) ps.catalogCatsPreset = 'builtin';
     if (!Array.isArray(s.selected)) s.selected = [...LIGHT];
+    s.newcomer = true;   // 1221：新装的库，懒人安装卡片画「三步」，直到登录好为止
     await save();
     // 1103 作者：直接把人带到「懒人安装」卡片（上面能改选项，下面是进度）；已经开着就不重画（别冲掉正在填的）。
     // 1212 S6（astra-design §3.2「第一次安装」）：安装和同步的授权由她点「一键装好 / 跑完」决定——启动只带到入口，不自动开跑
     const alreadyOnTab = !!(plugin.app?.setting?.activeTab && plugin.app.setting.activeTab === plugin.settingTab);
     try { if (!alreadyOnTab) plugin.openSetupPage?.(); }
     catch (e) { console.error('[lb] 设置页没打开', e); }
-    plugin.notify(FIRST_RUN_PROMPT, { ms: 20000, actions: [{ label: '一键装好 / 跑完', run: () => runAll().catch(e => console.error('[lb] 首次跑没跑完', e)) }] });
+    if (!alreadyOnTab) plugin.notify(FIRST_RUN_PROMPT, { ms: 20000, actions: [{ label: '继续安装', run: () => runAll().catch(e => console.error('[lb] 首次跑没跑完', e)) }] });
     return 'prompted';
   }
 
@@ -650,35 +697,66 @@ module.exports = function homeUI(obsidian, plugin) {
 
   // —— 画：概览 · 一键装好 / 跑完（这一栏唯一的主按钮）+ 进度 ——
   // brief（设置页顶的懒人安装卡片）：结果只留一句 + 「详情在 06 修复」；完整的结果 / 没成的几步由 renderRunDetails 画在修复区
-  function renderRun(c, tab, { brief = false, onDetails = null } = {}) {
+  // 1221 新手实测：「后端装好了」被当成全部装好、装完不知道去哪登录。新装的库把三步一直摆着：哪步好了、现在在哪步
+  const loggedIn = () => !!(plugin.accountCache && plugin.loginOk?.(plugin.accountCache.row)) || ['ready', 'syncing'].includes(plugin.accountState?.xhs || plugin.accountState?.xiaohongshu);
+  function installSteps() {
+    const st = S(), run = st.run, busy = !!(run && run.state === 'running');
+    const base = !backendMissing() && !(st.backendRun && st.backendRun.state === 'running');
+    // 语音转文字 / CapsLock 是另外下载的，不算在这一步里（pipeline.py INDEPENDENT）
+    const need = comps().filter(x => !['asr', 'capslock'].includes(x.id) && (REQUIRED_FALLBACK.includes(x.id) || selected().includes(x.id)));
+    const inst = run && run.stages && run.stages.install;
+    const have = need.length ? need.every(x => x.status === 'ready') : !!(inst && inst.state === 'ok');
+    const parts = base && !busy && !runFailed(run) && libraryReady() && have;
+    return { base, parts, have, login: loggedIn(), busy };
+  }
+  function renderRun(c, tab, { brief = false, onDetails = null, onLogin = null } = {}) {
     const runBox = c.createDiv({ cls: 'lb-run', attr: { 'data-section': 'run' } });
     let alive = true;
     const paintRun = () => {
       if (!alive) return;
       runBox.empty();
       const st = S(), run = st.run;
+      if (st.library && st.library.at !== libraryKey()) checkLibrary().catch(() => {});
       const acts = runBox.createDiv({ cls: 'lb-run-actions' });
       const busy = !!(run && run.state === 'running');
       const br = st.backendRun, installing = !!(br && br.state === 'running');
       const missing = backendMissing();
+      const step = installSteps();
+      const guided = brief && (missing || installing || !!setup().newcomer) && !(step.parts && step.login);
+      if (guided) {
+        const bar = runBox.createDiv({ cls: 'lb-steps3' });
+        runBox.insertBefore?.(bar, acts);
+        const now = !step.base ? 0 : !step.parts ? 1 : 2;
+        [['基础程序', step.base], ['读取和认字组件', step.parts], ['登录小红书', step.login]].forEach(([name, ok], i) => {
+          const el = bar.createSpan({ cls: 'lb-step3' + (ok ? ' is-ok' : i === now ? ' is-now' : '') });
+          el.createEl('b', { text: ok ? '✓' : String(i + 1) });
+          el.createSpan({ text: name });
+        });
+      }
+      if (guided && step.base && step.parts && !step.login && !busy) {
+        const go = acts.createEl('button', { cls: 'lb-run-go lb-run-login mod-cta', text: '去登录小红书' });
+        go.onclick = () => onLogin?.();
+        acts.createEl('span', { cls: 'setting-item-description', text: '装好了。用手机小红书扫码登录，登录后就能同步收藏。' });
+        return;
+      }
       if (busy && run.resumed) acts.createEl('span', { cls: 'setting-item-description', text: '上次关 Obsidian 前启动的安装还在后台跑，进度照文件续画' });
       else if (busy) acts.createEl('button', { cls: 'lb-run-stop', text: '停止（做了的都留着）' }).onclick = () => stopRun();
       else if (missing || installing) {
         // 1102：还没有后端（新电脑，可能连 Python 都没有）→ 这个主按钮先管「一键装好」：自己下载 uv / Python / link-brain
-        const go = acts.createEl('button', { cls: 'lb-run-go lb-run-install mod-cta', text: installing ? '正在装后端…' : '一键装好' });
+        const go = acts.createEl('button', { cls: 'lb-run-go lb-run-install mod-cta', text: installing ? '正在安装…' : '开始安装' });
         go.disabled = installing;
-        go.onclick = () => installBackend();
-        acts.createEl('span', { cls: 'setting-item-description', text: installing ? '正在下载并安装后端程序（uv · Python 3.12 · link-brain），进度在下面。'
-          : '这台电脑还没有后端程序：点一下自动装到 ~/.link-brain（没有 Python 也行，约 100 MB）。装好后这里变成「一键装好 / 跑完」。' });
+        go.onclick = () => runAll();   // 1221：点一次就一路装完（runAll 没有后端会先装后端）
+        acts.createEl('span', { cls: 'setting-item-description', text: installing ? '通常 2 分钟左右，看网速。装好约占 600 MB。'
+          : '自动装好需要的程序，约占 750 MB，不用管理员权限。' });
       } else {
         const again = !!(run && run.result && run.result.interrupted);
-        const go = acts.createEl('button', { cls: 'lb-run-go mod-cta', text: again ? '再跑一次' : '一键装好 / 跑完' });
+        const go = acts.createEl('button', { cls: 'lb-run-go mod-cta', text: again ? (guided ? '继续安装' : '再跑一次') : guided ? '继续安装' : '一键装好 / 跑完' });
         // 按钮不能点时，旁边一句为什么；读不到功能清单时就地给「重试」（不再指去不存在的「上面『这台电脑』那一行」）
         const why = plugin.running ? plugin.busyText() : st.planError ? '读不到这台电脑装了什么（电脑正忙或刚装完）' : !st.plan ? '正在看这台电脑装了什么…' : '';
         go.disabled = !!why;
         go.onclick = () => runAll();
         acts.createEl('span', { cls: 'setting-item-description' + (why ? ' lb-why' : ''),
-          text: why || (brief ? '装好上面勾的，再把同步、认字、整理目录一口气跑完。'
+          text: why || (guided ? (step.have ? '程序都在，还要给这个库建好目录，几秒钟。' : '还差读取和认字组件，约 150 MB，通常 1 分钟左右。没登录也能先装。') : brief ? '装好上面勾的，再把同步、认字、整理目录一口气跑完。'
             : '装好打开的功能，再把同步小红书收藏、认图片里的字、概要、整理目录一口气跑完（没开 AI 就只跑免费的部分）。B 站视频占地方，不在这里下：到「收藏与同步 → B 站」手动同步。') });
         if (st.planError && !plugin.running) {
           const retryBtn = acts.createEl('button', { cls: 'lb-link', text: '重试' });
@@ -702,7 +780,7 @@ module.exports = function homeUI(obsidian, plugin) {
           const fill = bar.createDiv({ cls: 'lb-bar-fill' });
           if (pv && pv.pct != null) fill.style.width = pv.pct + '%';
         }
-        if (br.result) runBox.createDiv({ cls: 'lb-run-result' + (br.result.ok ? ' is-done' : ' is-failed'), text: br.result.message || '' });
+        if (br.result && !(guided && br.result.ok)) runBox.createDiv({ cls: 'lb-run-result' + (br.result.ok ? ' is-done' : ' is-failed'), text: br.result.message || '' });
       }
       if (!run) return;
       // 1027b 作者：跑完了只留一句结果——每一步的 ✓ / ✗（比如没开的 CapsLock）不影响用，不再摆出来；跑的时候照旧一步步显示
@@ -741,7 +819,7 @@ module.exports = function homeUI(obsidian, plugin) {
       const goCatalog = () => { try { plugin.app.setting?.close?.(); } catch {} plugin.openLibraryPage?.('catalog'); };
       if (brief && run.result) {
         // 1103 作者：卡片上只留一句结果；哪几步没成、要你做什么，在「06 修复」（和那里的「当前状态」同一份）
-        const line = runBox.createDiv({ cls: 'lb-run-result' + (run.result.ok ? ' is-done' : ' is-failed'), text: briefResult(run.result) });
+        const line = runBox.createDiv({ cls: 'lb-run-result' + (run.result.ok ? ' is-done' : ' is-failed'), text: stepFailedText(run) || briefResult(run.result) });
         if (!run.result.ok && onDetails) line.createEl('button', { cls: 'lb-link', text: '详情在「06 修复」' }).onclick = () => onDetails();
         else if (run.result.ok && run.result.synced) line.createEl('button', { cls: 'lb-link', text: '去看收藏 →' }).onclick = goCatalog;
       } else if (run.result && run.result.noResult) failBox(runBox, '一键装好 / 跑完', { message: run.result.detail || '' }, () => runAll()).createEl('button', { cls: 'lb-link', text: '打开日志' }).onclick = () => plugin.openActionLog?.();
@@ -752,6 +830,7 @@ module.exports = function homeUI(obsidian, plugin) {
     };
     painters.add(paintRun);
     paintRun();
+    checkLibrary().catch(() => {});
     if (!S().plan && !backendMissing()) loadPlan().catch(() => {});   // 没后端时 setup plan 起不来，不白跑一趟
     if (!S().run && !backendMissing()) resumeRun().catch(e => console.error('[lb] 上次的安装进度没读到', e));   // 1102：打开设置页时接上后台那一轮
     // 1103：同步那一行跟着同步状态文件走（文件一变就重读、重画），说法和设置页同步那一行一致
@@ -950,6 +1029,7 @@ module.exports = function homeUI(obsidian, plugin) {
 
   return { renderStatus, renderRun, renderRunDetails, featureToggle, setFeature, applyPreset, isOn, aiReady, runAll, stopRun, firstRun, resumeRun, loadPlan, loadEstimate, state: S, bindToggle, installBackend,
     choiceOn, setChoice, installAsr, onRepaint, resumedRunning,
+    checkLibrary,
     _internals: { repaint, withDeps, withoutDependents, toggleSelection, initialSelection, totals, fmtMB, yuan, priceText, progressView, applyRunEvent, fillLine, fillPausedUntil, resultKind, runFromState, briefResult } };
 };
 module.exports._internals = { briefResult, withDeps, withoutDependents, toggleSelection, initialSelection, totals, fmtMB, yuan, priceText, progressView, applyRunEvent, fillLine, fillPausedUntil, resultKind, runFromState, LIGHT, FEATURE_TEXT, AI_ORDER, READER_CODES, NO_RESULT_TEXT, RUN_STATE_FILE };

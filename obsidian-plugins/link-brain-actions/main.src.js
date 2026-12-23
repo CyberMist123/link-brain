@@ -29,6 +29,7 @@ function defaultDownloadsFolder() {
 // 所以这里只放取模块的函数，不在顶层执行：手机加载 main.js 时这些模块（和它们引用的 Node 模块）一个都不碰。
 const LB_MODULES = {
   pageHost: () => require("./page-host.js"),
+  danmaku: () => require("./danmaku.js"),
   remoteUI: () => require("./remote-ui.js"),
   mediaNav: () => require("./media-nav.js"),
   noTooltip: () => require("./no-tooltip.js"),
@@ -92,12 +93,12 @@ function effectiveTextAI(settings, name = settings.activeModel) {
   if (!entry || entry.mode === 'inherit') return settings;
   const keep = Object.fromEntries(Object.entries(entry).filter(([key, value]) => key !== 'name' && value != null && value !== ''));
   const base = { ...settings.textAI };
-  const ownKey = ['apiKey', 'keyFile', 'apiKeyEnv'].some(key => String(keep[key] || '').trim());
+  const ownKey = ['apiKey', 'keyFile', 'apiKeyEnv', 'keyPool'].some(key => String(keep[key] || '').trim());
   const host = endpointHost(keep.endpoint || base.endpoint || '');
   const otherHost = host !== endpointHost(base.endpoint || '');
   if (entry.mode === 'http' && !ownKey && otherHost && !['127.0.0.1', 'localhost', '::1'].includes(host))
     return { ...settings, modelFallback: { name, reason: 'no_key_other_host', host } };
-  if (ownKey || otherHost) for (const key of ['apiKey', 'keyFile', 'keyField', 'apiKeyEnv']) delete base[key];
+  if (ownKey || otherHost) for (const key of ['apiKey', 'keyFile', 'keyField', 'apiKeyEnv', 'keyPool']) delete base[key];
   return { ...settings, textAI: { ...base, ...keep } };
 }
 function modelState(settings, name = settings.activeModel) {
@@ -105,7 +106,7 @@ function modelState(settings, name = settings.activeModel) {
   const entry = (settings.models || []).find(model => model.name === name) || {};
   const inherited = !entry.mode || entry.mode === 'inherit' || !!chosen.modelFallback;
   const key = cfg.mode !== 'http' ? 'n/a' : cfg.apiKey ? (!inherited && entry.apiKey ? 'own' : 'inherit-key')
-    : cfg.keyFile ? (!inherited && entry.keyFile ? 'file' : 'inherit-file') : cfg.apiKeyEnv ? 'env' : 'none';
+    : cfg.keyPool ? 'pool' : cfg.keyFile ? (!inherited && entry.keyFile ? 'file' : 'inherit-file') : cfg.apiKeyEnv ? 'env' : 'none';
   return { name, mode: cfg.mode, fallback: !!chosen.modelFallback, reason: chosen.modelFallback?.reason || '',
     host: endpointHost(cfg.endpoint || ''), model: cfg.model || '', key,
     usable: !aiGate(settings, 'textAI').gated && (cfg.mode === 'cli' ? hasCli(cfg) : cfg.mode === 'http' && !!cfg.endpoint && !!cfg.model && (!cfg.requireKey || key !== 'none')) };
@@ -396,6 +397,25 @@ function mergeSettings(saved) {
   // 1016：设置页没有默认值的键（如 embedAI：向量走哪家，后端认、插件不改）原样带上，AI 页才看得见；
   // 不往默认值里加空的 embedAI——那样没配过的人存一次就多出个空 embedAI，后端会当成「手动配过」。保存只写本窗口改过的键，这些原样的不会被写回。
   if (saved && typeof saved === 'object') for (const key of Object.keys(saved)) if (!(key in out)) out[key] = JSON.parse(JSON.stringify(saved[key]));
+  return out;
+}
+
+// Different windows can edit distinct entries of the same top-level setting.
+function mergeConcurrentSetting(key, baseline, local, disk) {
+  if (!baseline || JSON.stringify(disk) === baseline) return local;
+  const before = JSON.parse(baseline);
+  if (key === 'models' && [before, local, disk].every(Array.isArray)) {
+    const names = list => JSON.stringify(list.map(m => m.name));
+    if (names(local) !== names(before) || names(disk) !== names(before))
+      throw new Error('另一个窗口改了模型列表，请重新加载后再保存');
+    return local.map((m, i) => JSON.stringify(m) === JSON.stringify(before[i]) ? disk[i] : m);
+  }
+  if (![before, local, disk].every(x => x && typeof x === 'object' && !Array.isArray(x))) return local;
+  const out = {...disk};
+  for (const field of new Set([...Object.keys(before), ...Object.keys(local)])) {
+    if (JSON.stringify(local[field]) === JSON.stringify(before[field])) continue;
+    if (field in local) out[field] = local[field]; else delete out[field];
+  }
   return out;
 }
 
@@ -751,7 +771,8 @@ function mergeSyncStatus(raw, sum) {
   return ts(raw.updated_at) > (ts(s.updated_at) || ts(sum.updated_at)) ? { ...s, ...raw } : { ...raw, ...s };
 }
 // 设置页收纳（第 4 批末）：收藏同步说明行「上次：<时间> · 新增 N 篇 · 还剩 N 篇」。只读 problems-summary.json 的 sync 段
-// （last_success / new / deferred），缺哪项不显示哪项；都没有返回 ''，由调用方退回原来的状态文字。
+// （last_success / new / deferred；快照轮另读 snapshot_only / finished_at / updated_at），缺哪项不显示哪项；都没有返回 ''，
+// 由调用方退回原来的状态文字。
 function shortWhen(v, now = Date.now()) {
   const t = Date.parse(v || "");
   if (!Number.isFinite(t)) return "";
@@ -767,13 +788,21 @@ function syncSummaryLine(sum, now = Date.now()) {
   const ss = sum && sum.sync && typeof sum.sync === "object" ? sum.sync : null;
   if (!ss) return "";
   const num = v => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
-  const when = shortWhen(ss.last_success, now), added = num(ss.new), left = num(ss.deferred);
-  return [when && `上次：${when}`, added != null && `新增 ${added} 篇`, left != null && `还剩 ${left} 篇`].filter(Boolean).join(" · ");
+  // 1223 #10：只按名单补抓（快照、没读收藏列表）的那一轮，last_success 还是更早那次读列表的时间，new / deferred 却是这一轮的，
+  // 拼在一起会读成「那次新增 N 篇」。这种轮次时间改用这一轮结束的时刻，并点明是补抓；上次读列表的时间由后面的「上次发现」说。
+  // 不看 state：sync_state 只在本轮收尾（非 running）时按本轮 payload 写 snapshot_only，new / deferred 也只在本轮带 payload 时写、
+  // 否则不留；所以 snapshot_only === true 时 new / deferred 与 finished_at 必是同一轮——ready、blocked、有一篇出错的 failed、
+  // 带结果的取消（CANCELLED）都一样。没带结果的失败轮 snapshot_only 为 false、也没有 new，照旧按 last_success。
+  const snap = ss.snapshot_only === true;
+  const cancelled = ss.end_reason === 'cancelled' || ss.code === 'CANCELLED';
+  const when = shortWhen(snap || cancelled ? ss.finished_at || ss.updated_at : ss.last_success, now), added = num(ss.new), left = num(ss.deferred);
+  return [when && `上次：${when}`, snap && "按名单补抓", added != null && `新增 ${added} 篇`, left != null && `还剩 ${left} 篇`].filter(Boolean).join(" · ");
 }
 // 设置页同步那一行的前缀（第 5 批 4.5）：同步中 = 后端写的阶段（message / progress）+ 完成数 / 剩余数（状态里有这几个数才显示，
 // 不从文字里猜）；失败 / 要人处理 = 登记表的状态字或原因；其余不加前缀。
 function syncStateHead(st) {
   if (!st || !['running', 'failed', 'blocked'].includes(st.state)) return '';
+  if (st.code === 'CANCELLED' || st.end_reason === 'cancelled') return '已取消';
   const head = st.label || st.message || (st.state === 'running' ? '正在同步…' : '');
   if (st.state !== 'running') return head;
   const num = v => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -1165,6 +1194,17 @@ class LinkBrainActions extends Plugin {
       const vs = leaf?.getViewState();
       if (vs?.state?.mode === 'source') leaf.setViewState({ ...vs, state: { ...vs.state, mode: 'preview' } });
     }));
+    // 1220 作者：报告笔记里点出处，在右侧打开原帖，报告留在原位（和问收藏同一套来源窗格）。捕获阶段接住，赶在 Obsidian 自己跳转之前
+    if (typeof document !== 'undefined' && this.registerDomEvent) {
+      const onReportLink = e => this.openReportSource(e);
+      this.registerDomEvent(document, 'click', onReportLink, true);
+      if (this.app.workspace?.on) this.registerEvent(this.app.workspace.on('window-open', (_w, win) => { if (win?.document) this.registerDomEvent(win.document, 'click', onReportLink, true); }));
+    }
+    if (this.app.workspace?.on) {
+      const tagReports = () => { for (const l of this.app.workspace.getLeavesOfType('markdown')) { const f = l.view?.file; l.view?.contentEl?.classList?.toggle('lb-report-note', !!(f && this.app.metadataCache.getFileCache(f)?.frontmatter?.['lb-report'])); } };
+      for (const ev of ['file-open', 'layout-change']) this.registerEvent(this.app.workspace.on(ev, tagReports));
+      this.app.workspace.onLayoutReady?.(tagReports);
+    }
     // 1102：目录页 / 问收藏页 / 回收站（页头 lb-page）由插件自己画（page-host.js）。旧库里这页还是 dataviewjs、又没有 Dataview 时提示一次刷新目录
     if (this.app.workspace?.on) this.registerEvent(this.app.workspace.on('file-open', (file) => {
       if (!(file instanceof TFile) || !this.app.metadataCache.getFileCache(file)?.frontmatter?.['lb-page']) return;
@@ -1235,7 +1275,7 @@ class LinkBrainActions extends Plugin {
   // 10-09 设置单一来源 = 插件目录的 data.json（Python 后端 ai_config.data_json_path / remote 服务、将来的网页前端都读写这一份）。
   // 写前合并：只把「这个窗口加载后真改过」的顶层键写进去，其余键取磁盘最新值——别处（命令行 / 网页 / 另一窗口）改的不会被内存旧值盖掉。
   // _diskSnap = 上次和磁盘对齐时每个顶层键的 JSON；内存值和它不同 = 本窗口改过。
-  snapDisk(raw) { this._diskSnap = {}; for (const [k, v] of Object.entries(raw || {})) this._diskSnap[k] = JSON.stringify(v); }
+  snapDisk(raw) { this._diskSnap = {}; for (const [k, v] of Object.entries(mergeSettings(raw))) this._diskSnap[k] = JSON.stringify(v); }
   // 1027 根因修复（用户自定义的目录标题 10-17 → 10-26 之间在 data.json 里成了空串）：saveMerged 靠「内存值 ≠ 快照」认本窗口改过的键，
   // 但两次保存（改标题、页面防抖存的列数 / 编排、设置页、remote beforeSave）以前不排队：后一次的 loadData 读在前一次写盘之前、
   // 比较却用前一次写完才更新的快照 → 刚改的标题被当成「没改过」，用读到的旧磁盘值 '' 覆盖内存和 data.json。外部重读（盯文件 /
@@ -1258,17 +1298,19 @@ class LinkBrainActions extends Plugin {
   saveMerged() { return this._settingsChain(() => this._saveMergedNow()); }
   async _saveMergedNow() {
     const got = await this._loadDataSettled();
-    const disk = got.ok ? got.raw : null;   // 三次都读不出（文件真坏了）：照旧整份写内存，算是修复它
-    const out = { ...(disk || {}) };
+    if (!got.ok) throw got.error;  // 读不出不能用旧内存覆盖磁盘
+    const disk = got.raw && mergeSettings(got.raw);
+    const out = { ...(got.raw || {}) };
     const snap = this._diskSnap || {};
     const dirty = this._dirtyKeys || new Set();   // 明说改过的键（markSettingDirty）：不靠快照猜，一定写
-    this._dirtyKeys = new Set();
     for (const [k, v] of Object.entries(this.settings)) {
       const mine = JSON.stringify(v);
-      if (!disk || !(k in disk) || mine !== snap[k] || dirty.has(k)) out[k] = v;   // 本窗口改过（或磁盘没有）→ 用内存
-      else this.settings[k] = refreshInPlace(this.settings[k], disk[k]);    // 没改过 → 磁盘为准，并进内存原来的对象（引用不变）
+      const value = !disk || !(k in disk) ? v : mine !== snap[k] || dirty.has(k)
+        ? mergeConcurrentSetting(k, snap[k], v, disk[k]) : disk[k];
+      out[k] = refreshInPlace(v, value);
+      this.settings[k] = out[k];
     }
-    this._selfWriteAt = Date.now();
+    this._dirtyKeys = new Set();
     try { await this.saveData(out); }
     catch (e) { for (const k of dirty) this._dirtyKeys.add(k); throw e; }   // 没写上：登记留着，下次照写
     this.snapDisk(out);
@@ -1283,7 +1325,6 @@ class LinkBrainActions extends Plugin {
       let timer = null;
       const w = fs.watch(dir, { persistent: false }, (_ev, name) => {
         if (name && name !== 'data.json') return;
-        if (Date.now() - (this._selfWriteAt || 0) < 1500) return;
         clearTimeout(timer); timer = setTimeout(() => this.onExternalSettingsChange(), 400);
       });
       this.register(() => { clearTimeout(timer); w.close(); });
@@ -1296,10 +1337,13 @@ class LinkBrainActions extends Plugin {
     try {
       const got = await this._loadDataSettled(); if (!got.ok) throw got.error;
       const raw = got.raw, old = this._diskSnap || {}, mine = {};
-      for (const [k, v] of Object.entries(this.settings || {})) if (k in old && JSON.stringify(v) !== old[k]) mine[k] = v;
-      this.snapDisk(raw);
       const next = mergeSettings(raw);
-      for (const k of Object.keys(mine)) next[k] = mine[k];
+      if (JSON.stringify(next) === JSON.stringify(this.settings)) return;
+      for (const [k, v] of Object.entries(this.settings || {})) {
+        if (k in old && JSON.stringify(v) !== old[k]) mine[k] = mergeConcurrentSetting(k, old[k], v, next[k]);
+      }
+      this.snapDisk(raw);
+      Object.assign(next, mine);
       refreshInPlace(this.settings, next);
       await this.remoteUI?.attach?.(); this.app?.workspace?.trigger?.('link-brain:settings');
     } catch (e) { console.error('[lb] 外部改了设置，重读失败', e); }
@@ -1639,6 +1683,21 @@ class LinkBrainActions extends Plugin {
       } catch {}
     }
     return null;
+  }
+  // 只管报告笔记（页头 lb-report）阅读视图里的库内链接；Ctrl / 中键照旧开新标签，手机没有右侧就照旧跳
+  openReportSource(e) {
+    if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || obsidian.Platform?.isMobile) return false;
+    const a = e.target?.closest?.('a.internal-link');
+    if (!a) return false;
+    const leaf = this.app.workspace.getLeavesOfType('markdown').find(l => l.view?.containerEl?.contains(a));
+    const file = leaf?.view?.file;
+    if (!file || !this.app.metadataCache.getFileCache(file)?.frontmatter?.['lb-report']) return false;
+    const link = String(a.getAttribute('data-href') || a.getAttribute('href') || '').split('#')[0];
+    const dest = link && this.app.metadataCache.getFirstLinkpathDest(link, file.path);
+    if (!dest || dest.path === file.path) return false;
+    e.preventDefault(); e.stopImmediatePropagation();
+    this.openArchiveSource(dest.path, a).catch(err => this.notify?.('没打开：' + (err?.message || err), { kind: 'error' }));
+    return true;
   }
   openAgentView(rel, opts = {}) {
     if (!this.agentView) {
@@ -2021,9 +2080,10 @@ class LinkBrainActions extends Plugin {
   }
   async setFeature(name, on) {
     if (!FEATURE_KEYS.includes(name)) return false;
-    this.settings.features = { ...(this.settings.features || {}), [name]: !!on };
-    this.markSettingDirty?.('features');
-    await this.saveSettings();
+    const previous = this.settings.features;
+    this.settings.features = { ...(previous || {}), [name]: !!on };
+    try { await this.saveSettings(); }
+    catch (e) { this.settings.features = previous; throw e; }
     this.app.workspace?.trigger?.('link-brain:settings');
     return true;
   }
@@ -2247,12 +2307,15 @@ class LinkBrainActions extends Plugin {
       checking: ['检查中', '加载中，请稍候', ''],
       idle: ['', '读取组件没在运行，还没有登录证据；点「检查」会启动它确认。', ''],
     };
+    // 1221 新手实测：刚装好、从没登录过的库，「状态未知 · 检查」看不懂——直接给「登录」。登录成功后 newcomer 就去掉，之后照旧只认后端证据
+    const neverLoggedIn = r => platform.id === 'xhs' && !!this.settings?.setup?.newcomer && !r.account && !r.code && ['idle', 'unknown'].includes(r.state) && authStateOf(r) === 'unknown' && !needsVerify(r);
     // 主按钮：只有确有掉登录证据才给登录；有收藏 / 全局验证类限制给「去验证」；查不清给「重试 / 检查」。没有一键强清。
     const buttonOf = r => {
       if (['checking', 'busy', 'syncing', 'unconfigured'].includes(r.state)) return { kind: '', text: '' };
       const auth = authStateOf(r);
       if (auth === 'logged_out') return { kind: 'login', text: r.state === 'expired' || r.account ? '重新登录' : '登录' };
       if (needsVerify(r)) return { kind: 'verify', text: '去验证' };
+      if (neverLoggedIn(r)) return { kind: 'login', text: '登录' };
       if (auth === 'unknown' || ['disconnected', 'error'].includes(r.state)) return { kind: 'check', text: r.state === 'idle' ? '检查' : '重试' };
       return { kind: '', text: '' };
     };
@@ -2272,12 +2335,14 @@ class LinkBrainActions extends Plugin {
       }
       current = r;
       // 第 7 批：「开始」页第 ③ 步 / 总览看这个号登没登上（只记卡片此刻显示的状态，不另起进程查）
+      const wasState = this.accountState?.[platform.id];
       (this.accountState || (this.accountState = {}))[platform.id] = r.state;
+      if (wasState !== r.state) { try { this.homeUI?.()?._internals?.repaint?.(); } catch {} }   // 页顶安装卡的「登录小红书」那一步跟着变
       try { this.setupNotify?.(); } catch (e) { console.error('[lb] 开始页没刷新', e); }
       const [plain, tip] = VIEW[r.state] || VIEW.unknown;
       const restrictions = restrictionLines(r);
       const replyCooling = !!r.sub_comments_until && !r.code;
-      const tri = accountTriState(r, { prev: shownLabel });
+      const tri = neverLoggedIn(r) && !['checking', 'busy', 'syncing'].includes(r.state) ? { label: '还没登录', cls: 'not_logged_in' } : accountTriState(r, { prev: shownLabel });
       shownLabel = tri.label || shownLabel;
       // 故障码在登记表里的名字（需要验证 / 风控暂停…）不再当状态字，放进说明行开头
       const why = r.code ? honest(r, registryEntry(registry, r.code)?.label || '') : '';
@@ -2424,19 +2489,11 @@ class LinkBrainActions extends Plugin {
   // 1010 作者：「说有进度条，其实没有」——现在是真进度：`comments <id> --progress` 每走一步报一个事件（等号 / 读评论区 / 合并 /
   // 下图 / 写进笔记，见 link_brain/ingest.py progress_emitter），记在 this.commentFetch；note-actions.js 画在这篇评论区顶上
   // （一行字 + 细条），底部状态栏「⟳ 抓全部评论 · 读评论区 1:05」同步。号被后台补评论占着时最多等 10 分钟（它这一篇补完就让）。
-  // 1217 作者「抓之前要二次确认」「抓完很啰嗦」：入口（评论区按钮 / 命令 / 右键菜单）一律先弹确认框；
-  // 进度和结果只在评论区顶上那一行（+ 状态栏），成功不再弹通知，没成才弹。confirmed=true 跳过确认（测试 / 已确认过的调用方）
-  async fetchAllComments(file = this.app.workspace.getActiveFile(), { resume = false, confirmed = false } = {}) {
+  // 单击即抓，冷却和重试时间照后端结果提示一次。
+  async fetchAllComments(file = this.app.workspace.getActiveFile()) {
     const itemId = file && this.app.metadataCache.getFileCache(file)?.frontmatter?.link_brain?.item_id;
     if (!itemId) { new Notice('先打开一篇归档的笔记，再运行这个命令。'); return; }
     if (this.running) { new Notice(`正在${this.running}，完成后再试。`); return; }
-    if (!confirmed) {
-      const ok = await this.confirm(resume
-        ? { title: '接着补抓没齐的评论？', body: '只补缺的部分，已存的不会重复。进度显示在评论区顶上。', ok: '接着补' }
-        : { title: '抓这篇的全部评论？', body: '会打开小红书页面读评论，热门笔记要几分钟到十几分钟。进度显示在评论区顶上。', ok: '开始抓' });
-      if (!ok) return null;
-      if (this.running) { new Notice(`正在${this.running}，完成后再试。`); return; }
-    }
     const title = this.app.metadataCache.getFileCache(file)?.frontmatter?.title || file.basename;
     const now = this.nowMs();
     const st = this.commentFetch = { itemId, title: String(title || ''), stage: 'start', text: '准备抓这篇的全部评论', startedAt: now, stageAt: now,
@@ -2738,6 +2795,7 @@ class LinkBrainActions extends Plugin {
       const r = await this.runJSON(args, '登录未完成，请重试。');
       // 登录成功只认 state === 'ready'（busy / 进行中都不算）；结果记进账号缓存，设置页账号那一行不再停在旧状态
       this.accountCache = { row: r, at: Date.now(), deep: true };
+      if (this.loginOk(r) && this.settings?.setup?.newcomer) { this.settings.setup.newcomer = false; Promise.resolve(this.saveSettings()).catch(e => console.error('[lb] 没存上', e)); }
       return r;
     } finally { if (slot) this.running = null; }
   }
@@ -3019,13 +3077,22 @@ class LinkBrainActions extends Plugin {
     return result;
   }
 
-  async copyFileBundle(file) {
+  // 把一段文字当成一个文件放进剪贴板：先落到系统临时目录，再复制这个文件
+  async copyTextAsFile(name, text) {
+    const dir = path.join(require('os').tmpdir(), 'link-brain-copy');
+    const fs = require('fs');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, text, 'utf8');
+    await this.copyFileBundle(file, '已复制文件，直接粘贴就行');
+  }
+  async copyFileBundle(file, done = '文件包已复制，可粘贴到支持文件的应用') {
     const script="Add-Type -AssemblyName System.Windows.Forms; $files=New-Object System.Collections.Specialized.StringCollection; [void]$files.Add('"+file.replace(/'/g,"''")+"'); [System.Windows.Forms.Clipboard]::SetFileDropList($files)";
     await new Promise((resolve,reject)=>{
       const child=spawn('powershell.exe',['-NoProfile','-STA','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{windowsHide:true});
       let err='';child.stderr.on('data',d=>err+=d);child.on('error',reject);child.on('close',code=>code===0?resolve():reject(new Error(err||'复制文件失败')));
     });
-    new Notice('文件包已复制，可粘贴到支持文件的应用');
+    new Notice(done);
   }
 
   // 批次 D · L2 N11「问这篇」：问收藏页的来源预设成这一篇（不自动提交）。L3 在笔记 ⋯ 菜单 / 命令面板里调它。
@@ -3049,14 +3116,14 @@ class LinkBrainActions extends Plugin {
     this.app.workspace.trigger?.('link-brain:wiki-diary');
   }
   // leaf（可选，10-04 ⑩）：在指定窗格里打开（笔记正文的「← 目录」= 它自己那一格）；没给 = 当前窗格
-  async openLibraryPage(role, leaf = null) {
+  async openLibraryPage(role, leaf = null, made = false) {
     const prefix=this.lbRoot?this.lbRoot+'/':'';
     for(const file of this.app.vault.getMarkdownFiles()){
       if(file.parent.path!==(this.lbRoot||'/')&&file.parent.path!==this.lbRoot)continue;
       const cached=this.app.metadataCache.getFileCache(file)?.frontmatter?.['lb-page'];
       if(cached===role || (await this.app.vault.cachedRead(file)).slice(0,300).includes('lb-page: '+role+'\n')){
-        if(leaf&&typeof leaf.openFile==='function'){await leaf.openFile(file);return;}
-        await this.app.workspace.openLinkText(file.path,'',false);return;
+        if(leaf&&typeof leaf.openFile==='function'){await leaf.openFile(file);return true;}
+        await this.app.workspace.openLinkText(file.path,'',false);return true;
       }
     }
     // 1218：找不到页面分三种说——①可选功能没开（WIKI / B 站挑选）；②新库还没走完首次设置（直接带去设置，不让第一下就碰壁）；
@@ -3071,6 +3138,12 @@ class LinkBrainActions extends Plugin {
     if (!initialized) {
       this.notify('收藏库还没准备好：先在设置里完成首次设置，目录会自动生成', { kind: 'info' });
       this.openSetupPage('overview');
+      return;
+    }
+    // 1221：可选功能刚打开、页面还没生成过 → 自己补上再打开，不说「被删了」
+    if (feature && !made) {
+      const r = await this.refreshCatalog('正在准备这一页');
+      if (r && r.code === 0) return this.openLibraryPage(role, leaf, true);
       return;
     }
     this.notify('这个页面不见了（可能被删了或挪走了）：点「重新生成」放回原处', { kind: 'warn', actions: [{ label: '重新生成', run: () => this.refreshCatalog() }] });
@@ -3382,7 +3455,7 @@ class LinkBrainActions extends Plugin {
     const args = ["-m", "link_brain", "note", "star", itemId];
     if (!on) args.push("--off");
     try {
-      const { json } = await this.runPy(args, { label: "收藏", fallback: "后台没返回结果" });
+      const { json } = await LB_MODULES.danmaku().withNotesLocks(this.app, [itemId], () => this.runPy(args, { label: "收藏", fallback: "后台没返回结果" }));
       const result = json || {};
       if(result.status!=='ok')throw new Error(result.status||'后台没返回结果');
       this.app.workspace.trigger('link-brain:star',itemId,result.starred);
@@ -3404,7 +3477,7 @@ class LinkBrainActions extends Plugin {
       const args = ['-m', 'link_brain', 'note', 'star', ...batch];
       if (!on) args.push('--off');
       let json = null, why = '';
-      try { ({ json } = await this.runPy(args, { label: '收藏', fallback: '收藏没保存上' })); }
+      try { ({ json } = await LB_MODULES.danmaku().withNotesLocks(this.app, batch, () => this.runPy(args, { label: '收藏', fallback: '收藏没保存上' }))); }
       catch (e) { lastError = e; why = e.message; }
       if (Array.isArray(json?.results)) gotJson = true;
       else if (json && !why) why = '后台没回逐条结果';

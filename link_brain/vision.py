@@ -291,6 +291,7 @@ def build_vision(source_key: str, source_id: str, *, verbose: bool = False, upgr
     返回写盘的 vision.json 内容。
     """
     object_dir = storage.object_dir(source_key, source_id)
+    epoch = storage.object_epoch(source_key, source_id)
     meta_path = object_dir / "meta.json"
     if not meta_path.exists():
         raise FileNotFoundError(f"没有归档过: {source_key}/{source_id}")
@@ -312,6 +313,8 @@ def build_vision(source_key: str, source_id: str, *, verbose: bool = False, upgr
     item_id = _item_id(source_key, source_id)
     images = []
     for asset_rel in dict.fromkeys(assets):
+        if storage.object_epoch(source_key, source_id) != epoch:
+            raise storage.ObjectGone(source_key, source_id)
         path = object_dir / asset_rel
         if not path.is_file():
             continue
@@ -332,7 +335,8 @@ def build_vision(source_key: str, source_id: str, *, verbose: bool = False, upgr
         "version": version,
         "images": images,
     }
-    storage.write_json(vision_path, doc)
+    with storage.write_back(source_key, source_id, epoch=epoch):
+        storage.write_json(vision_path, doc)
     return doc
 
 
@@ -348,7 +352,7 @@ def run_upgrade(args) -> int:
         return 1
     conn = index_mod.connect()
     try:
-        rows = conn.execute("SELECT source, source_id FROM objects ORDER BY item_id").fetchall()
+        rows = index_mod.live_objects(conn, "o.source, o.source_id")   # D：排除删除中 / 已删
     finally:
         conn.close()
     done = tables = pictures = 0
@@ -359,16 +363,23 @@ def run_upgrade(args) -> int:
         if args.limit and done >= args.limit:
             break
         try:
+            epoch = storage.object_epoch(row["source"], row["source_id"])
             doc = build_vision(row["source"], row["source_id"], upgrade=True)
+        except storage.ObjectGone:
+            continue   # D：做到一半被删了，跳过不计
         except (FileNotFoundError, KeyError, OSError) as exc:
             print(f"{row['source_id']}: 跳过（{exc}）", file=sys.stderr)
             continue
         doc["upgraded"] = True
         doc["upgraded_v"] = visual.VISUAL_VERSION
-        storage.write_json(vpath, doc)
+        try:
+            with storage.write_back(row["source"], row["source_id"], epoch=epoch):
+                storage.write_json(vpath, doc)
+                render_mod.render_object(row["source"], row["source_id"])
+        except storage.ObjectGone:
+            continue
         tables += sum(1 for im in doc["images"] if im.get("layout") == "table")
         pictures += sum(1 for im in doc["images"] if im.get("layout") == "picture")
-        render_mod.render_object(row["source"], row["source_id"])
         done += 1
         try:  # 10-03 同步记录：识图第一层补跑了这一篇
             from . import synclog
@@ -576,6 +587,7 @@ def _refine_object(source_key: str, source_id: str, cfg: dict[str, Any], *, budg
     vpath = storage.derived_dir(source_key, source_id) / "vision.json"
     if not vpath.exists():
         return tally
+    epoch = storage.object_epoch(source_key, source_id)   # D：删除中 / 已删抛 ObjectGone，由 run_refine 跳过
     doc = storage.read_json(vpath)
     changed = False
     ran = False
@@ -591,12 +603,16 @@ def _refine_object(source_key: str, source_id: str, cfg: dict[str, Any], *, budg
             break  # 接口连着不通：今晚别再一张张白等
         if tally["runs"]:
             time.sleep(random.uniform(*REFINE_GAP_SECONDS))
+        if storage.object_epoch(source_key, source_id) != epoch:
+            raise storage.ObjectGone(source_key, source_id, "补跑途中被删")   # D：剩下的图不再调付费模型
         tally["runs"] += 1
         ran = True
         kind = (entry.get("visual") or {}).get("kind") or entry.get("layout") or "text"
         img = storage.object_dir(source_key, source_id) / entry["asset"]
         got, tried = refine_with_fallbacks(img, entry.get("lines"), kind, cfg)
         tally["cost_yuan"] += got.get("cost_yuan") or 0.0
+        if storage.object_epoch(source_key, source_id) != epoch:
+            raise storage.ObjectGone(source_key, source_id)
         if got.get("unpriced"):
             tally["unpriced"] = tally.get("unpriced", 0) + 1   # 价格表里查不到：夜跑报告写「N 次未计价」，不算成 0 元
         ref["at"] = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -617,7 +633,6 @@ def _refine_object(source_key: str, source_id: str, cfg: dict[str, Any], *, budg
                 ref["healed"] = "；".join(tried[1:])
             if got.get("partial"):
                 ref["partial"] = True  # 截到复读前：只保留了有效的前一段  # 当场换参数 / 换模型才成的：留个底
-            tally["done"] += 1
             tally["api_streak"] = 0
         elif got.get("ladder_exhausted"):
             # 换参数、换模型都试过了还不合格：当场放弃这张，笔记里继续用第一层的结果（写明）
@@ -646,12 +661,16 @@ def _refine_object(source_key: str, source_id: str, cfg: dict[str, Any], *, budg
             print(f"[refine] {source_id} {entry['asset'].split('/')[-1]}：{ref['status']}"
                   f"（{ref.get('reason')}；{got.get('model')} ¥{got.get('cost_yuan') or 0:.4f}"
                   + (f"；{ref.get('error')}" if ref.get("error") else "") + "）", file=sys.stderr)
-        storage.write_json(vpath, doc)  # 每张写一次：中途被打断也不丢已补好的
+        with storage.write_back(source_key, source_id, epoch=epoch):   # D：锁里复查再写，删了不建回目录
+            storage.write_json(vpath, doc)  # 每张写一次：中途被打断也不丢已补好的
+            if got.get("status") == "ok":
+                tally["done"] += 1
     if ran:
         # 1017：放弃不再登记；这篇以前登过的「AI 结果不可用」（1008 起按篇一条）跑过就收掉
         retire_refine_problems(_item_id(source_key, source_id))
     if changed:
-        render_mod.render_object(source_key, source_id)
+        with storage.write_back(source_key, source_id, epoch=epoch):
+            render_mod.render_object(source_key, source_id)
     return tally
 
 
@@ -661,8 +680,11 @@ def repeat_retry_due(ref: dict[str, Any]) -> bool:
 
 
 def pending_refines() -> list[tuple[str, str, int]]:
+    events = storage.latest_deletions()
     rows = []
     for vpath in sorted((storage.archive_root()).glob("*/*/derived/vision.json")):
+        if events.get((vpath.parents[2].name, vpath.parents[1].name), {}).get("op") == "delete":
+            continue
         try:
             doc = storage.read_json(vpath)
         except (OSError, ValueError):
@@ -694,7 +716,13 @@ def run_refine(args) -> int:
         if tally.get("api_streak", 0) >= API_STREAK_STOP:
             print("[refine] 识图接口连着不通，今晚先停（待补的图留着，明晚再来，不算失败次数）", file=sys.stderr)
             break
-        refine_object(source_key, source_id, cfg, budget=args.limit, tally=tally)
+        try:
+            refine_object(source_key, source_id, cfg, budget=args.limit, tally=tally)
+        except storage.ObjectGone:
+            continue   # D：这篇删了：跳过、不计失败、不登记
+        except (OSError, ValueError, KeyError) as exc:
+            tally["failed"] += 1
+            print(f"[refine] {source_id} 出错，跳过这篇：{errtext(exc)}", file=sys.stderr)
     from . import ai_health, problems
     if tally.get("needs_human"):
         # 1008：key / 欠费归并到 ai.refine 一条（带哪个接口、哪把 key、怎么办）

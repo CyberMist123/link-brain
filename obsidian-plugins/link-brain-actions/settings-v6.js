@@ -188,7 +188,7 @@ module.exports = function (obsidian, plugin) {
       if (!PROV[id]) continue;
       const quota = String(k.code || '').endsWith('QUOTA_EXCEEDED');
       const caps = Array.isArray(k.caps) ? k.caps : [];
-      out.push({ id, name: PROV[id], quota, caps, text: `${PROV[id]} ${quota ? '额度用完或余额不足' : 'key 用不了'}` + (caps.length ? `（${[...new Set(caps.map(c => CAP_NAME[c] || c))].join('、')}）` : '') });
+      out.push({ id, name: PROV[id], quota, caps, entry: k.entry, text: `${PROV[id]} ${quota ? '额度用完或余额不足' : 'key 用不了'}` + (caps.length ? `（${[...new Set(caps.map(c => CAP_NAME[c] || c))].join('、')}）` : '') });
     }
     return out;
   }
@@ -198,6 +198,17 @@ module.exports = function (obsidian, plugin) {
   //   密钥文件 / 环境变量引用一个不删）；否则 → 只往空着的格子里填（已经填好的地址、别的密钥引用一个不动）。
   const blank = v => !String(v || '').trim();
   const hasKeyRef = cfg => !!(cfg && (cfg.apiKey || cfg.keyFile || cfg.apiKeyEnv || cfg.keyPool));
+  // 1223：问收藏下拉里单独配的接口条目（如「DeepSeek」）也认这家的地址。以前粘 key 只看四个主格子：主格子是命令行时整把 key 被丢掉，
+  //   下拉那条照旧借密钥文件里过期的那把，一问就 401。onlyEmpty=只填自己没 key 的（新增）；false=这家正坏着，连自带的一起换
+  const trimUrl = v => String(v || '').trim().replace(/\/+$/, '');
+  function fillModels(endpoints, key) {
+    const want = new Set((endpoints || []).map(trimUrl).filter(Boolean)), names = [];
+    for (const m of S().models || []) {
+      if (!m || m.mode !== 'http' || !want.has(trimUrl(m.endpoint)) || hasKeyRef(m)) continue;
+      m.apiKey = key; names.push(`问收藏下拉「${m.name}」`);
+    }
+    return names;
+  }
   async function detectKey(key) {
     const r = await plugin.runPy(['-m', 'link_brain', 'keys', 'detect'], { input: key + '\n', label: '认 key', timeoutMs: 40000, okCodes: [0, 1], fallback: '没认出来' });
     return r && r.json;
@@ -222,7 +233,7 @@ module.exports = function (obsidian, plugin) {
     const j = detected || await detectKey(key);
     if (!j || !j.ok) { plugin.notify((j && j.message) || '没认出来', { kind: 'error' }); return null; }
     const s = S();
-    const before = JSON.parse(JSON.stringify(Object.fromEntries(Object.keys(j.fills || {}).map(k => [k, s[k]]))));
+    const before = JSON.parse(JSON.stringify(Object.fromEntries([...Object.keys(j.fills || {}), 'models'].map(k => [k, s[k]]))));
     const filled = [];
     const NAMES = { textAI: '问收藏', summaryAI: '概要', visionAI: '识图', embedAI: '按意思搜' };
     for (const [cap, sugg] of Object.entries(j.fills || {})) {
@@ -241,6 +252,7 @@ module.exports = function (obsidian, plugin) {
         cfg.apiKey = key; if (!['http', 'inherit'].includes(cfg.mode)) cfg.mode = 'http'; filled.push(NAMES[cap] || cap);
       }
     }
+    filled.push(...fillModels(Object.values(j.fills || {}).map(f => f && f.endpoint), key));
     if (!filled.length) { plugin.notify(`认出是 ${j.name}：对应的几项都已经配好了，没改`, { ms: 8000 }); return j; }
     try {
       await plugin.saveSettings();
@@ -248,7 +260,7 @@ module.exports = function (obsidian, plugin) {
       if (h && s.textAI && !blank(s.textAI.endpoint)) await useAiNow().catch(() => {});
       if (h && s.visionAI && !blank(s.visionAI.endpoint) && filled.includes('识图')) await h.setFeature('ai_vision', true).catch(() => {});
     } catch (e) {
-      for (const k of Object.keys(j.fills || {})) { if (before[k] === undefined) delete s[k]; else s[k] = before[k]; }
+      for (const k of Object.keys(before)) { if (before[k] === undefined) delete s[k]; else s[k] = before[k]; }
       plugin.notify('没保存上，原来的设置没动：' + errText(e), { kind: 'error' });
       return null;
     }
@@ -272,20 +284,38 @@ module.exports = function (obsidian, plugin) {
     return out;
   }
   // 1027 修：以前状态卡上「换一个 key」只往空格子里填——key 坏了的那一格已经有密钥引用，换不掉。现在换的是在用这家、撞上问题的那几格。
-  async function replaceKey(provider, raw, caps, slots) {
+  async function replaceKey(provider, raw, caps, slots, endpoints = [], entry = null) {
     const key = String(raw || '').trim();
     if (!key) { plugin.notify('先粘贴一把 key'); return null; }
     const s = S();
     if (!Array.isArray(slots)) { plugin.notify('后台程序是旧版，认不出哪几格在用这家：先更新后台程序，或在下面选那一项自己填 key', { kind: 'warn', ms: 10000 }); return null; }
-    const targets = slotsFor(slots, caps);
+    const targets = entry
+      ? (s.models || []).filter(m => m.name === entry && m.mode === 'http' && endpoints.some(e => trimUrl(e) === trimUrl(m.endpoint)))
+      : slotsFor(slots, caps);
+    if (entry && targets.length !== 1) {
+      plugin.notify('报错的模型已变更，请在问收藏里重新测试后再替换。', { kind: 'warn' });
+      return null;
+    }
     if (!targets.length) { plugin.notify(`认出是 ${PROV[provider] || provider}，但没找到哪一项在用它的接口：在下面选那一项，自己填 key`, { kind: 'warn', ms: 10000 }); return null; }
-    const snap = JSON.parse(JSON.stringify({ textAI: s.textAI, summaryAI: s.summaryAI, visionAI: s.visionAI, embedAI: s.embedAI, asrAI: s.asrAI }));
+    const snap = JSON.parse(JSON.stringify({ textAI: s.textAI, summaryAI: s.summaryAI, visionAI: s.visionAI, embedAI: s.embedAI, asrAI: s.asrAI, models: s.models }));
     for (const slot of targets) slot.apiKey = key;   // apiKey 排在 keyPool / keyFile / 环境变量前面（providers.resolve_key）：不删原来的引用也能换掉
+    const inList = entry ? [`问收藏下拉「${entry}」`] : [];
+    // 旧版故障记录没有条目名。只在命令行主格下能唯一确定下拉目标时兼容替换。
+    if (!entry && caps?.includes('textAI') && s.textAI?.mode === 'cli') {
+      const matches = (s.models || []).filter(m => m.mode === 'http' && endpoints.some(e => trimUrl(e) === trimUrl(m.endpoint)));
+      if (matches.length === 1) {
+        matches[0].apiKey = key;
+        inList.push(`问收藏下拉「${matches[0].name}」`);
+      }
+    }
     try { await plugin.saveSettings(); }
     catch (e) { for (const [k, v] of Object.entries(snap)) { if (v === undefined) delete s[k]; else s[k] = v; } plugin.notify('没保存上，原来的 key 没动：' + errText(e), { kind: 'error' }); return null; }
     delete cache.usage;
-    const used = [...new Set((caps || []).map(c => CAP_NAME[c] || c))];
-    plugin.notify(`已换上新的 ${PROV[provider] || provider} key${used.length ? '：用在 ' + used.join('、') : ''}（下一次调用就用它；原来的 key 文件 / 环境变量没删）`, { kind: 'ok', ms: 10000 });
+    const used = entry ? [] : [...new Set((caps || []).map(c => CAP_NAME[c] || c))];
+    const where = [...used, ...inList];
+    const pooled = targets.some(slot => slot.keyPool);
+    const detail = pooled ? '仍设置了密钥池，概要或识图可能继续使用池中的密钥' : '原来的 key 文件和环境变量已保留';
+    plugin.notify(`已换上新的 ${PROV[provider] || provider} key${where.length ? '：用在 ' + where.join('、') : ''}（${detail}）`, { kind: pooled ? 'warn' : 'ok', ms: 10000 });
     return { provider, slots: targets.length };
   }
   async function pasteKey(raw) {
@@ -294,9 +324,9 @@ module.exports = function (obsidian, plugin) {
     const j = await detectKey(key);
     if (!j || !j.ok) { plugin.notify((j && j.message) || '没认出来', { kind: 'error' }); return null; }
     let usage = null;
-    try { usage = await loadUsage(); } catch {}
+    try { usage = await loadUsage(true); } catch {}
     const bad = keyTrouble(usage).find(k => k.id === j.provider);
-    if (bad) return replaceKey(j.provider, key, bad.caps, j.slots);
+    if (bad) return replaceKey(j.provider, key, bad.caps, j.slots, Object.values(j.fills || {}).map(f => f && f.endpoint), bad.entry);
     return addKey(key, { detected: j });
   }
   function keyBox(parent, tab, { onDone = null } = {}) {
@@ -1074,9 +1104,11 @@ module.exports = function (obsidian, plugin) {
     more(g, tab, 'extras', b => {
       b.createEl('p', { cls: 'lb-more-lead', text: '这些功能默认关着。打开后对应的入口会出现；关掉只是收起入口，已有的页面和数据都还在。' });
       for (const [key, name, desc] of plugin.featureList?.() || []) {
+        let reverting = false;
         row(b, tab, name, desc, { section: 'feature-' + key }).addToggle(t => t.setValue(!!plugin.featureOn?.(key)).onChange(async on => {
+          if (reverting) return;
           try { await plugin.setFeature(key, on); plugin.notify(`${name}已${on ? '打开' : '收起'}：重新打开设置页 / 目录页后生效`, { kind: 'ok' }); }
-          catch (e) { t.setValue(!on); plugin.notify('没保存上，开关已拨回原来的位置：' + errText(e), { kind: 'error' }); }
+          catch (e) { reverting = true; try { t.setValue(!on); } finally { reverting = false; } plugin.notify('没保存上，开关已拨回原来的位置：' + errText(e), { kind: 'error' }); }
         }));
       }
     }, { label: '＋ 其他功能' });
@@ -1107,7 +1139,14 @@ module.exports = function (obsidian, plugin) {
   };
   const textOn = () => !gated('ai_text');
   const askValue = () => (textOn() ? (S().activeModel || '') : 'off');
-  const summaryValue = () => { const m = (S().summaryAI || {}).mode; return !textOn() || m === 'off' ? 'off' : (!m || m === 'inherit') ? 'inherit' : 'custom'; };
+  const summaryValue = () => {
+    const cfg = S().summaryAI || {};
+    if (!textOn() || cfg.mode === 'off') return 'off';
+    if (cfg.mode && cfg.mode !== 'inherit') return 'custom';
+    const host = url => { try { return new URL(url).hostname.toLowerCase().replace(/^www[.]/, ''); } catch { return ''; } };
+    const own = host(cfg.endpoint);
+    return own && own !== host(S().textAI?.endpoint) ? 'custom' : 'inherit';
+  };
   const embedValue = () => textOn() && (!S().embedAI || S().embedAI.mode !== 'off');
   const RUNTIME = ['setup', 'ocr', 'asrAI', 'textAI', 'summaryAI', 'visionAI', 'voice', 'embedAI', 'activeModel'];
   async function apply(change) {
@@ -1167,8 +1206,21 @@ module.exports = function (obsidian, plugin) {
     const s = S(); const cfg = s.summaryAI || (s.summaryAI = {});
     await apply(async () => {
       if (v === 'off') { if (cfg.mode && cfg.mode !== 'off') cfg.prevMode = cfg.mode; cfg.mode = 'off'; await plugin.saveSettings(); return; }
-      if (v === 'inherit') { cfg.mode = 'inherit'; delete cfg.prevMode; }
-      else { cfg.mode = ['http', 'cli'].includes(cfg.prevMode) ? cfg.prevMode : ['http', 'cli'].includes(cfg.mode) ? cfg.mode : 'http'; delete cfg.prevMode; }
+      if (v === 'inherit') {
+        // Preserve the independent configuration for switching back, outside active routing fields.
+        const mode = cfg.mode === 'off' ? cfg.prevMode : cfg.mode;
+        if (mode !== 'inherit' || cfg.endpoint || cfg.model) {
+          cfg.prevOwn = {mode: mode === 'cli' ? 'cli' : 'http'};
+          for (const k of ['endpoint','apiKey','keyFile','keyField','apiKeyEnv','keyPool','model','command','preset']) {
+            if (k in cfg) { cfg.prevOwn[k] = cfg[k]; delete cfg[k]; }
+          }
+        }
+        cfg.mode = 'inherit';
+      } else {
+        if (cfg.prevOwn) { Object.assign(cfg, cfg.prevOwn); delete cfg.prevOwn; }
+        else cfg.mode = [cfg.prevMode, cfg.mode].find(m => ['http','cli'].includes(m)) || 'http';
+      }
+      delete cfg.prevMode;
       await plugin.saveSettings();
       await ensureText();
     });
@@ -1837,7 +1889,7 @@ module.exports = function (obsidian, plugin) {
       const toRepair = top.createEl('button', { cls: 'lb-link lb-lazy-repair', text: '问题与状态 → 06 修复' });
       toRepair.onclick = () => focusSection(tab, 'repair-state');
       safe(tab, lazy, '懒人安装的选项', () => lazyChoices(lazy, tab, h0));
-      safe(tab, lazy, '懒人安装', () => tab.stops.push(h0.renderRun(lazy, tab, { brief: true, onDetails: () => focusSection(tab, 'repair-state') })));
+      safe(tab, lazy, '懒人安装', () => tab.stops.push(h0.renderRun(lazy, tab, { brief: true, onDetails: () => focusSection(tab, 'repair-state'), onLogin: () => focusSection(tab, 'account-xhs') })));
     }
     const groups = {};
     for (const [id, n, title] of GROUPS) {

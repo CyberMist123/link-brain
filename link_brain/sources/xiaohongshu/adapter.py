@@ -399,6 +399,8 @@ def tool_error(tool: str, joined: str) -> AdapterError:
         err.code = next(c for c in accounts.COMMENTS_CODES if f"[{c}]" in joined)
         return err
     if RESTRICTED_MARKER in joined and not risk_code(joined):
+        if "[NOTE_RESTRICTED] [REDIRECT_404]" in joined:
+            return NoteRestrictedError("页面跳转到 404，这篇笔记暂时无法查看")
         # 1011：只是这一篇（网页版要验证才给看），先于宽泛词判断——别把它当成号出事整批停车
         return NoteRestrictedError(f"这篇在小红书网页版要验证才能看（读取组件：{joined[:200]}）")
     if looks_blocked(joined):

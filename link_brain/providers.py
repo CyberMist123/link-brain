@@ -471,6 +471,8 @@ def key_source(cfg: dict[str, Any]) -> str:
     """key 是从哪来的（给报错看，不含 key 本身）：设置里填的 / 密钥文件 <文件名> / 环境变量 <名>。"""
     if str(cfg.get("apiKey") or "").strip():
         return "设置里填的 key"
+    if cfg.get("keyPool"):
+        return f"密钥池 {cfg['keyPool']}"
     if cfg.get("keyFile"):
         name = Path(str(cfg["keyFile"])).name
         field = cfg.get("keyField") or "apiKey"

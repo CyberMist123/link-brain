@@ -254,3 +254,33 @@ def test_fetch_bytes_maps_service_codes(tmp_path, monkeypatch):
             assert exc.code == code
         else:
             raise AssertionError(f"{code} 应该是 AttachmentServiceDown")
+
+
+def test_late_attachment_does_not_recreate_deleted_item(tmp_path, monkeypatch):
+    from link_brain import remove
+    setup_env(tmp_path, monkeypatch)
+    cli.main(["ingest", "https://example.invalid/share"])
+    item, source, sid = _ids()
+    fetch = fake_fetch()
+    def slow_fetch(**kwargs):
+        assert remove.delete_items([item])["results"][0]["status"] == "deleted"
+        return fetch(**kwargs)
+    monkeypatch.setattr(xhs_attachments, "fetch_bytes", slow_fetch)
+    out = att_mod.download_for_object(source, sid)
+    assert out["results"] == []
+    assert not storage.object_dir(source, sid).exists()
+
+
+def test_late_conversion_does_not_recreate_deleted_item(tmp_path, monkeypatch):
+    from link_brain import pdftext, remove
+    setup_env(tmp_path, monkeypatch)
+    cli.main(["ingest", "https://example.invalid/share"])
+    item, source, sid = _ids()
+    monkeypatch.setattr(xhs_attachments, "fetch_bytes", fake_fetch())
+    def slow_convert(*args, **kwargs):
+        assert remove.delete_items([item])["results"][0]["status"] == "deleted"
+        return {"status":"ok", "method":"fake", "markdown":"too late", "note":""}
+    monkeypatch.setattr(pdftext, "_convert_once", slow_convert)
+    out = att_mod.download_for_object(source, sid)
+    assert out["results"] == []
+    assert not storage.object_dir(source, sid).exists()

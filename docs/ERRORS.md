@@ -270,6 +270,7 @@
 | `TRANSIENT.SERVICE_BUSY` / `HTTP_*` / `NETWORK`（vision.refine 步骤级） | 接口连着不通 | 免费 key 限额、兜底模型也不通 | 429 换 key、503 歇一会儿同 key 再试、全不行退回设置里的模型 | ✔ 补跑 10 张 | 同左 |
 | `TRANSIENT.*`（videos.transcribe） | 服务正忙 / 步骤超时 | 转写服务没起、抽音轨超时 | 转写服务没起：当场拉起（CapsWriter）再转 | ✔ 拉起后重转这条 | 同左；不行到设置里测试语音识别 |
 | `PERMANENT.NO_SPEECH` / `NO_AUDIO` | 视频里没人说话 / 没有音轨（画面上也没认出字幕） | 纯音乐 / 没音轨，且没有画面字幕 | 没人声也抽画面字幕；读出字幕就不登记 | — | 不用处理；「现在修」= 重读一次画面字幕 |
+| `PERMANENT.META_MISSING`（videos.transcribe，#7） | 视频存档缺文件：存档缺 meta.json + 库内路径 | 索引里有这条视频，对象目录里的 meta.json 不见了（误删 / 同步盘没同步全） | 只这一条记失败、不写 transcript.json、不补 meta.json、不删索引行，整批其余视频照常转（批次退出 2） | — | 从备份找回 meta.json，下次转写自动接上、这条自动消；回归 `tests/test_videos_transcribe_1001.py::test_missing_meta_fails_that_item_and_the_batch_goes_on` |
 | `TRANSIENT.*`（embed） | 网络不通 / 接口暂时出错 / 限流 | 向量接口抖动 | 每批退避重试最多 3 次 | ✔ 重建语义索引 | 同左；不行确认千问兼容接口的 key |
 | `TRANSIENT.STEP_TIMEOUT` / `STEP_CRASHED`（nightly.<步骤>） | 步骤超时 / 中途出错退出 | 那一步超时被停、崩溃 | — | ✔ 补跑那一步的一小段（目录 / 识图 / 概要 / 转写 / 索引 / 补附件） | 同左；碰号的那几步号出事时不跑 |
 | `TRANSIENT.INTERRUPTED`（nightly.run） | 被打断 | 上一晚夜跑被系统强停 / 断电 | — | — | 等下一晚夜跑走完自动消（写明几点） |

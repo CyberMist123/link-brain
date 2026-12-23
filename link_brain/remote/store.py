@@ -27,6 +27,13 @@ from typing import Any, Callable
 from .. import storage
 
 ENV_DIR = "LINK_BRAIN_REMOTE_DIR"
+SCOPES = ("read", "edit", "model")
+
+
+def granted_scope(edit=False, model=False):
+    return "read" + (" edit" if edit else "") + (" model" if model else "")
+
+
 ACCESS_TTL = 3600
 REFRESH_TTL = 90 * 86400
 PENDING_CLIENT_TTL = 3600
@@ -186,31 +193,37 @@ class AuthStore:
         return c if isinstance(c, dict) else None
 
     # —— 令牌 ——
-    def issue_oauth(self, client_id: str, *, old_refresh: str | None = None) -> dict[str, Any] | None:
+    def issue_oauth(self, client_id: str, *, old_refresh: str | None = None, scope: str | None = None) -> dict[str, Any] | None:
         """发一对新令牌；old_refresh 给了就先核对并作废它（轮换）。核不过 → None。"""
         access = "lbr_a_" + secrets.token_urlsafe(32)
         refresh = "lbr_r_" + secrets.token_urlsafe(32)
         now = _now()
 
         def apply(d):
+            granted = scope or "read"
             if client_id not in d["clients"]:
                 return False
             if old_refresh is not None:
                 rec = d["refresh"].get(token_hash(old_refresh))
                 if not rec or rec.get("client_id") != client_id or float(rec.get("expires", 0)) < now:
                     return False
+                previous = rec.get("scope", "read")
+                if scope and not set(scope.split()).issubset(previous.split()):
+                    return False
+                granted = scope or previous
                 d["refresh"].pop(token_hash(old_refresh), None)
             for table in ("access", "refresh"):   # 顺手清过期的
                 for h, rec in list(d[table].items()):
                     if float(rec.get("expires", 0)) < now:
                         d[table].pop(h, None)
-            d["access"][token_hash(access)] = {"client_id": client_id, "expires": now + ACCESS_TTL}
-            d["refresh"][token_hash(refresh)] = {"client_id": client_id, "expires": now + REFRESH_TTL}
+            d["access"][token_hash(access)] = {"client_id": client_id, "expires": now + ACCESS_TTL, "scope": granted}
+            d["refresh"][token_hash(refresh)] = {"client_id": client_id, "expires": now + REFRESH_TTL, "scope": granted}
             d["clients"][client_id]["token_at"] = now
-            return True
-        if not self._mutate(apply):
+            return granted
+        granted = self._mutate(apply)
+        if not granted:
             return None
-        return {"access_token": access, "refresh_token": refresh, "expires_in": ACCESS_TTL}
+        return {"access_token": access, "refresh_token": refresh, "expires_in": ACCESS_TTL, "scope": granted}
 
     def refresh_owner(self, refresh: str) -> str | None:
         rec = self.view()["refresh"].get(token_hash(refresh)) if isinstance(refresh, str) else None
@@ -218,7 +231,7 @@ class AuthStore:
             return None
         return rec.get("client_id")
 
-    def new_personal(self, label: str) -> dict[str, Any]:
+    def new_personal(self, label: str, *, scope: str = "read") -> dict[str, Any]:
         label = (str(label or "").strip() or "访问令牌")[:40]
         token = "lbr_p_" + secrets.token_urlsafe(32)
         tid = "pt_" + secrets.token_hex(4)
@@ -226,7 +239,7 @@ class AuthStore:
         def apply(d):
             if len(d["personal"]) >= MAX_PERSONAL:
                 raise ValueError(f"访问令牌最多 {MAX_PERSONAL} 个，先撤销不用的")
-            d["personal"][tid] = {"hash": token_hash(token), "label": label, "created": _now(), "last_used": None}
+            d["personal"][tid] = {"hash": token_hash(token), "label": label, "created": _now(), "last_used": None, "scope": scope}
         self._mutate(apply)
         return {"id": tid, "label": label, "token": token}
 
@@ -279,6 +292,7 @@ class AuthStore:
                 return None
         else:
             return None
+        ident["scope"] = rec.get("scope", "read")
         self._touch(ident)
         return ident
 
@@ -302,12 +316,18 @@ class AuthStore:
         d = self.view()
         now = _now()
         clients = []
+        # 连接可能有多次授权；展示仍可使用的权限并集，调用时只认本次令牌。
+        grants = {}
+        for table in ("access", "refresh"):
+            for rec in d[table].values():
+                if float(rec.get("expires", 0)) >= now:
+                    grants.setdefault(rec["client_id"], set()).update(rec.get("scope", "read").split())
         for cid, c in d["clients"].items():
             if not c.get("token_at"):
                 continue
-            clients.append({"id": cid, "name": c.get("name") or "OAuth 客户端", "connected_at": _iso(c.get("token_at")),
+            clients.append({"id": cid, "scope": " ".join(k for k in SCOPES if k in grants.get(cid, set())), "name": c.get("name") or "OAuth 客户端", "connected_at": _iso(c.get("token_at")),
                             "last_used": _iso(c.get("last_used"))})
-        personal = [{"id": tid, "label": r.get("label"), "created": _iso(r.get("created")), "last_used": _iso(r.get("last_used"))}
+        personal = [{"id": tid, "scope": r.get("scope", "read"), "label": r.get("label"), "created": _iso(r.get("created")), "last_used": _iso(r.get("last_used"))}
                     for tid, r in d["personal"].items()]
         live_refresh = sum(1 for r in d["refresh"].values() if float(r.get("expires", 0)) >= now)
         from . import secret_box

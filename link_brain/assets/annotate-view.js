@@ -38,7 +38,7 @@ style.textContent = `
 .lba-star.is-on{filter:none;opacity:1;color:var(--lb-star,#f5b301);}
 .lba-star.is-pop{animation:lba-starpop .5s cubic-bezier(.3,1.6,.5,1);}
 @keyframes lba-starpop{0%{transform:scale(.6) rotate(-20deg);}60%{transform:scale(1.35) rotate(8deg);}100%{transform:scale(1) rotate(0);}}
-/* 1015 作者：⭐ 放在写批注框边上（不在上面那一行）；输入框和星一行 */
+/* 1015 / 1220 作者：⭐ 放在写批注框右边，同一行 */
 .lba-input-row{display:flex;align-items:flex-start;gap:10px;}
 .lba-input-row > .lba-annot-input{flex:1 1 auto;min-width:0;}
 .lba-input-row > .lba-star{flex:none;padding-top:7px;}
@@ -74,8 +74,8 @@ style.textContent = `
 .lba-ctl .lba-edit:hover{opacity:1;color:var(--interactive-accent);}
 .lba-ctl .lba-del:hover{opacity:1;color:var(--text-error,#e5534b);}
 .lba-edit-input{margin-top:4px;}
-.lba-annot-input{width:100%;min-height:38px;resize:vertical;border:none;border-radius:0;padding:6px 0;font:inherit;font-size:14px;background:transparent;color:var(--text-normal);box-sizing:border-box;}
-.lba-annot-input:focus{outline:none;}
+.lba-annot-input{width:100%;min-height:38px;resize:none;border:none;border-radius:0;padding:6px 0;font:inherit;font-size:14px;background:transparent;color:var(--text-normal);box-sizing:border-box;}
+.lba-annot textarea.lba-annot-input:focus{outline:none;box-shadow:inset 0 -1px var(--lb-muted,var(--text-muted))!important;}
 .lba-annot-input::placeholder{color:var(--text-faint);}
 @media (hover:none){.lba-ctl{opacity:1;}}
 .lba-undo-row{font-size:12px;color:var(--text-faint);padding:2px 0;}
@@ -98,7 +98,7 @@ style.textContent = `
 `;
 
 const box = mount.createEl('div', { cls: 'lba-annot' });
-// 1015 作者：删掉「批注」两个字；⭐ 挪到写批注框边上。上面这一行只剩收藏 / 保存的小字提示
+// 1015 作者：删掉「批注」两个字；上面这一行只剩收藏 / 保存的小字提示，⭐ 在写批注框右边
 const head = box.createEl('div', { cls: 'lba-annot-head' });
 const starHint = head.createEl('span', { cls: 'lba-star-hint' });
 const saveHint = head.createEl('span', { cls: 'lba-save-hint' });
@@ -178,9 +178,15 @@ function placeUnderImages(root, box) {
   const place = () => {
     queued = false;
     if (!view.isConnected || view.dataset.lbaGen !== gen) { mo?.disconnect(); return; }
+    const side = view.querySelector('.xhs-note .lb-side');
+    // 右栏换帖会复用预览容器，旧观察器不能把上一帖的输入框和写入路径带过去。
+    const owner = side?.closest?.('.lb-note')?.getAttribute?.('data-lb-item');
+    if (owner && owner !== itemId) {
+      if (box.parentElement === side) box.remove();
+      return;
+    }
     fixVideos(view);
     paintMarks(view, box);
-    const side = view.querySelector('.xhs-note .lb-side');
     if (!side || box.parentElement === side) return;
     side.querySelectorAll(':scope > .lba-annot').forEach(el => { if (el !== box) el.remove(); });
     box.classList.add('lba-in-side');
@@ -431,6 +437,7 @@ function fmtTs(ts) {
 }
 function setPlaceholder() {
   if (isBili) { ta.placeholder = '发弹幕…'; return; }   // 1031 她：B 站视频笔记的框 = 发弹幕
+  if (/^xhs-/.test(itemId)) { ta.placeholder = '写评论'; return; }   // 1222 她：边写边自动存，不用提示按键
   // 已经有批注时不再写那长串灰字提示（Owner 2026-09-17）
   ta.placeholder = data.annotations.length
     ? '写批注…'

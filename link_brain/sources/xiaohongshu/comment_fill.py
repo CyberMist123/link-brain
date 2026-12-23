@@ -408,17 +408,17 @@ def sub_gate_closed(now: datetime | None = None) -> tuple[str, datetime | None]:
     now = now or _now()
     from . import accounts
     holds = [h for h in accounts.hold_file_entries() if accounts.restriction_scope(h) in ("global", "comments")]
-    hold = holds[0] if holds else {}
-    if hold.get("code"):
+    for hold in holds:
+        if not hold.get("code"):
+            continue
         if accounts.is_rate_limited(hold):
             until = accounts.rate_limit_until(hold)
             return ("读取服务在限频冷却 / 到点自探中，楼中楼不点", until if until and until > now else None)
         if hold.get("until"):
             until = accounts.rate_limit_until(hold)
             if until and until <= now:
-                hold = {}
-        if hold.get("code"):
-            return (f"读取服务在限制中（{hold.get('code')}），楼中楼不点", None)
+                continue
+        return (f"读取服务在限制中（{hold.get('code')}），楼中楼不点", None)
     last = _profile_json("last-risk.json")   # 1101：熔断解除（人点了处理）也不清这一笔
     at = _parse(last.get("at"))
     if at and last.get("code") and last.get("code") != "NOT_LOGGED_IN" and now < at + SUB_PAUSE_AFTER_RISK:
@@ -474,9 +474,11 @@ def load_state(source_key: str, source_id: str) -> dict[str, Any]:
 
 
 def save_state(source_key: str, source_id: str, state: dict[str, Any]) -> None:
-    path = state_path(source_key, source_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    storage.write_json(path, state)
+    try:
+        with storage.write_back(source_key, source_id):
+            storage.write_json(state_path(source_key, source_id), state)
+    except storage.ObjectGone:
+        return
 
 
 def _parse(ts: Any) -> datetime | None:
@@ -557,7 +559,7 @@ def _objects() -> list[tuple[str, str]]:
     from ... import index as index_mod
     conn = index_mod.connect()
     try:
-        rows = conn.execute("SELECT source, source_id FROM objects ORDER BY item_id").fetchall()
+        rows = index_mod.live_objects(conn, "o.source, o.source_id")   # D：排除删除中 / 已删
     finally:
         conn.close()
     return [(r["source"], r["source_id"]) for r in rows]

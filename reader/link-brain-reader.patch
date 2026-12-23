@@ -3805,7 +3805,7 @@ index b38164a..00d36b0 100644
  	return gin.CustomRecovery(func(c *gin.Context, recovered any) {
 diff --git a/note_verify.go b/note_verify.go
 new file mode 100644
-index 0000000..826bfce
+index 0000000..7ed9383
 --- /dev/null
 +++ b/note_verify.go
 @@ -0,0 +1,284 @@
@@ -3843,7 +3843,7 @@ index 0000000..826bfce
 +
 +// respondNoteRestricted 只是这一篇打不开：422 NOTE_RESTRICTED，不写熔断。证据目录（本机绝对路径）只在本机给。
 +func respondNoteRestricted(c *gin.Context, r *xiaohongshu.NoteRestrictedError) {
-+	body := gin.H{"error": xiaohongshu.NoteRestrictedText, "code": xiaohongshu.NoteRestrictedCode, "details": r.Error(),
++	body := gin.H{"error": r.Message(), "code": xiaohongshu.NoteRestrictedCode, "details": r.Error(),
 +		"path": r.Path}
 +	if r.Evidence != "" {
 +		body["evidence"] = r.Evidence
@@ -16804,10 +16804,10 @@ index b5c25df..3acac51 100644
  }
 diff --git a/xiaohongshu/note_restricted.go b/xiaohongshu/note_restricted.go
 new file mode 100644
-index 0000000..df9bef8
+index 0000000..c31718a
 --- /dev/null
 +++ b/xiaohongshu/note_restricted.go
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,174 @@
 +package xiaohongshu
 +
 +// 1011：网页版限制的笔记（用户的收藏里有、浏览器里打开要「验证一下」，但读取服务打开详情页，页面上没有这篇）。
@@ -16853,12 +16853,23 @@ index 0000000..df9bef8
 +
 +// NoteRestrictedError 这一篇在网页版被限制（停本次，不写熔断）。
 +type NoteRestrictedError struct {
-+	NoteID   string
-+	Path     string // 页面停在哪（location.pathname）
-+	Evidence string // 证据目录（只在本机）
++	Redirect404 bool
++	NoteID      string
++	Path        string // 页面停在哪（location.pathname）
++	Evidence    string // 证据目录（只在本机）
++}
++
++func (e *NoteRestrictedError) Message() string {
++	if e.Redirect404 {
++		return "页面跳转到 404，这篇笔记暂时无法查看"
++	}
++	return NoteRestrictedText
 +}
 +
 +func (e *NoteRestrictedError) Error() string {
++	if e.Redirect404 {
++		return "[NOTE_RESTRICTED] [REDIRECT_404] " + e.Message()
++	}
 +	path := e.Path
 +	if path == "" {
 +		path = "?"
@@ -16885,15 +16896,17 @@ index 0000000..df9bef8
 +  const entry = un(map[id]);
 +  const note = un(entry?.note) || {};
 +  return JSON.stringify({has: !!entry && typeof entry === "object", noteId: String(note.noteId || ""),
++    redirect404: location.pathname === "/explore" && new URLSearchParams(location.search).get("source") === "404",
 +    path: location.pathname, hasState: !!window.__INITIAL_STATE__,
 +    title: String(document.title || "").slice(0, 40)});
 +}`
 +
 +// NoteState 详情页的一次读数。
 +type NoteState struct {
-+	Has    bool   `json:"has"`
-+	NoteID string `json:"noteId"`
-+	Path   string `json:"path"`
++	Redirect404 bool   `json:"redirect404"`
++	Has         bool   `json:"has"`
++	NoteID      string `json:"noteId"`
++	Path        string `json:"path"`
 +	// Login 页面登录态（PageLoginState：user / guest / guestflag / risk / pending）。只认 guest（页面上有登录框）为游客：
 +	// SSR 首帧对已登录会话也写 guest:true（guestflag），不能凭它判掉登录。
 +	Login    string `json:"-"`
@@ -16935,7 +16948,7 @@ index 0000000..df9bef8
 +		// 落在登录类页面：可能是号的事，不在这里判（/website-login/* 早已被 RiskPage 认成风控）
 +		return nil
 +	}
-+	return &NoteRestrictedError{NoteID: id, Path: st.Path}
++	return &NoteRestrictedError{NoteID: id, Path: st.Path, Redirect404: st.Redirect404}
 +}
 +
 +// noteWaitExtra 关键容器没等到时，再等这么久看这篇会不会出现在页面状态里（慢夜里别把慢当成限制）。
@@ -17051,10 +17064,10 @@ index 0000000..16279fd
 +}
 diff --git a/xiaohongshu/note_restricted_test.go b/xiaohongshu/note_restricted_test.go
 new file mode 100644
-index 0000000..e0fb1e8
+index 0000000..ac024eb
 --- /dev/null
 +++ b/xiaohongshu/note_restricted_test.go
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,76 @@
 +package xiaohongshu
 +
 +import (
@@ -17116,6 +17129,20 @@ index 0000000..e0fb1e8
 +	e := fmt.Errorf("feed %s not found in noteDetailMap: %w", "x", ErrNoteNotInState)
 +	assert.True(t, errors.Is(e, ErrNoteNotInState))
 +	assert.Contains(t, e.Error(), "not found in noteDetailMap")
++}
++
++func TestNoteRedirect404(t *testing.T) {
++	st := NoteState{Login: "user", Path: "/explore", Redirect404: true}
++	r := AsNoteRestricted(ClassifyMissingNote("n1", st))
++	require.NotNil(t, r)
++	assert.Contains(t, r.Error(), "[REDIRECT_404]")
++	assert.NotContains(t, r.Message(), "验证")
++	st.Login = "guest"
++	assert.NotNil(t, AsRisk(ClassifyMissingNote("n1", st)))
++	st.Login = "risk"
++	assert.Nil(t, ClassifyMissingNote("n1", st))
++	st.Has = true
++	assert.Nil(t, ClassifyMissingNote("n1", st))
 +}
 diff --git a/xiaohongshu/notification.go b/xiaohongshu/notification.go
 index dcef255..c8bfba4 100644

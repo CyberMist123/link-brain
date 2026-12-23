@@ -100,7 +100,7 @@ def normalize(raw: Any) -> tuple[dict[str, Any], list[str]]:
 def load(path: str | os.PathLike | None = None) -> tuple[dict[str, Any], list[str]]:
     p = settings_path(path)
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return normalize(None)[0], [f"没找到插件设置文件：{p.name}"]
     except (OSError, ValueError) as exc:

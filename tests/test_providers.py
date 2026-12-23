@@ -416,3 +416,25 @@ def test_other_400_is_not_retried_and_keeps_the_reason(monkeypatch):
     got = providers.http_failure(400, '{"error": {"message": "model not found"}}')
     assert got["code"] == "PERMANENT.MODEL_OUTPUT_INVALID" and "接口说：model not found" in got["error"]
     assert "接口说" not in providers.http_failure(400, "<html>")["error"]
+
+
+def test_auth_failure_says_which_key_and_where_it_came_from(monkeypatch, tmp_path):
+    """1223：DeepSeek 401 只说「接口拒绝了 key」，查半天才知道是密钥文件里那一列过期了。现在带尾号和来源（文件只写文件名）。"""
+    keys = tmp_path / "keys dir" / "我的密钥.csv"
+    keys.parent.mkdir()
+    keys.write_text("apiKey,fake-default-1000\nds,fake-file-2101\n", "utf-8")
+    monkeypatch.setattr(text_stream, "_CLIENT", httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(401, text='{"error":{"message":"invalid"}}'))))
+    base = {"mode": "http", "endpoint": "https://x.invalid/v1/chat/completions", "model": "m"}
+    out = text_stream.call("i", "t", {**base, "keyFile": str(keys), "keyField": "ds"})
+    assert out["code"] == "NEEDS_HUMAN.AUTH_FAILED"
+    assert "密钥文件 我的密钥.csv 里的「ds」（尾号 2101）" in out["error"] and "keys dir" not in out["error"]
+    monkeypatch.setenv("LB_TEST_DS_KEY", "fake-env-3212")
+    out = text_stream.call("i", "t", {**base, "apiKeyEnv": "LB_TEST_DS_KEY", "apiKey": ""})
+    assert "环境变量 LB_TEST_DS_KEY（尾号 3212）" in out["error"]
+    out = text_stream.call("i", "t", {**base, "apiKey": "fake-entry-4323"})
+    assert "设置里填的 key（尾号 4323）" in out["error"]
+    # 别的失败不加这句；key 池自己轮换，也不加
+    monkeypatch.setattr(text_stream, "_CLIENT", httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(429, text="slow down"))))
+    assert "尾号" not in text_stream.call("i", "t", {**base, "apiKey": "fake-entry-4323"})["error"]

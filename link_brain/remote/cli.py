@@ -53,6 +53,8 @@ def add_parser(sub) -> None:
     ts = pt.add_subparsers(dest="token_command")
     tn = ts.add_parser("new", help="生成一个（明文只显示这一次）")
     tn.add_argument("--label", default="", help="备注，比如「Claude 桌面」")
+    tn.add_argument("--allow-edit", action="store_true", help="允许编辑星标主题和选集")
+    tn.add_argument("--allow-model", action="store_true", help="允许调用模型，可能产生费用")
     tr = ts.add_parser("revoke", help="撤销一个")
     tr.add_argument("id")
     for q in (tn, tr):
@@ -256,7 +258,8 @@ def run(args) -> int:
         st = _store(state_dir)
         if args.token_command == "new":
             try:
-                t = st.new_personal(args.label)
+                from .store import granted_scope
+                t = st.new_personal(args.label, scope=granted_scope(args.allow_edit, args.allow_model))
             except ValueError as exc:
                 return _out({"ok": False, "message": str(exc)})
             return _out({"ok": True, "message": "已生成（只显示这一次，请现在复制）", **t})

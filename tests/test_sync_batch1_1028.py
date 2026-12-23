@@ -21,6 +21,17 @@ from datetime import datetime, timedelta, timezone
 TZ = timezone(timedelta(hours=11))
 
 
+def test_active_account_hold_survives_expired_comment_hold(tmp_path, monkeypatch):
+    from link_brain.sources.xiaohongshu import accounts
+    _profile(tmp_path, monkeypatch)
+    now = datetime(2026, 12, 23, 4, tzinfo=TZ)
+    expired = {"scope":"comments","code":"COMMENTS_PAUSED","until":(now - timedelta(minutes=1)).isoformat()}
+    active = {"scope":"global","code":"ACCOUNT_RISK","until":(now + timedelta(hours=2)).isoformat()}
+    for holds in ([expired, active], [active, expired]):
+        monkeypatch.setattr(accounts, "hold_file_entries", lambda: holds)
+        assert "ACCOUNT_RISK" in cf.sub_gate_closed(now)[0]
+
+
 def _profile(tmp_path, monkeypatch):
     from link_brain.sources.xiaohongshu import accounts
     monkeypatch.setattr(accounts, "profile_dir", lambda: tmp_path)

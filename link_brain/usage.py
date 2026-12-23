@@ -319,6 +319,10 @@ def provider_links(table: dict[str, Any] | None = None) -> dict[str, dict[str, A
 
 def provider_key_of_name(name: str) -> str:
     n = str(name or "")
+    if n.lower() in ("google", "google gemini", "gemini"):
+        return "google"
+    if n.lower() == "openai":
+        return "openai"
     if "DeepSeek" in n or "deepseek" in n:
         return "deepseek"
     if any(k in n for k in ("千问", "通义", "百炼", "阿里", "dashscope", "aliyun")):
@@ -382,9 +386,11 @@ def key_status() -> dict[str, dict[str, Any]]:
         code = str(e.get("code") or "")
         if not code.startswith("NEEDS_HUMAN."):
             continue
-        p = provider_key_of_name(e.get("provider") or "") or "other"
+        p = e.get("provider_id") or provider_key_of_name(e.get("provider") or "") or "other"
         slot = out.setdefault(p, {"code": code, "caps": [], "since": e.get("since")})
         slot["caps"].append(cap)
+        if cap == "textAI" and e.get("entry"):
+            slot["entry"] = e["entry"]
     return out
 
 

@@ -206,6 +206,7 @@ def test_files_list_read_and_escapes(vault):
 
 def test_topics_crud_and_sources(vault, monkeypatch):
     c = ctx(vault)
+    c.allow_model = True  # 这组验证已授权模型的自动扩词，默认只读在远程入口验证
     monkeypatch.setattr(tmod, "expand_keywords", lambda name: ["长期记忆", "RAG"])
     made = mt.topics(c, {"action": "create", "name": "AI 记忆"})
     assert made["keywords_from"] == "model" and made["created"]["keywords"] == ["AI 记忆", "长期记忆", "RAG"]

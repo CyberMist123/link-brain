@@ -177,10 +177,10 @@ def test_oauth_full_flow_with_sdk_client_then_three_tools(remote):
     async def go():
         async with remote_probe.oauth_session(remote.base, PASS) as s:
             names = sorted(t.name for t in (await s.list_tools()).tools)
-            assert names == sorted(["search", "ask", "read", "image", "files", "topics", "selections", "recent", "history",
+            assert names == sorted(["search", "read", "image", "files", "topics", "selections", "recent", "history",
                                     "index", "wiki", "guide", "skills"])   # 1218：个人 Wiki 开关没开就不列 pwiki
             ro = {t.name: t.annotations.readOnlyHint for t in (await s.list_tools()).tools}
-            assert ro["read"] and ro["files"] and not ro["topics"] and not ro["selections"]
+            assert ro["read"] and ro["files"] and ro["topics"] and ro["selections"]
             err, roots = await remote_probe.call(s, "files", {})
             assert not err and [e["path"] for e in roots["entries"]] == ["Web/Xiaohongshu", "_archive/xiaohongshu"]
             err, found = await remote_probe.call(s, "search", {"query": "蒜香鱼片"})
@@ -431,3 +431,76 @@ def test_candidate_folders_skip_hidden_and_internal(tmp_path):
     got = candidate_folders(vault)
     assert "其他资料" in got and "Web/Xiaohongshu" in got
     assert not any(g.startswith((".obsidian", "_archive", "_trash")) for g in got)
+
+
+@pytest.mark.parametrize("scope", ["read", "read edit", "read model", "read edit model"])
+def test_remote_scope_is_per_connection(remote, monkeypatch, scope):
+    from link_brain import mcp_tools as mt, retrieval, topics
+    edit = "edit" in scope
+    model = "model" in scope
+    calls = []
+    monkeypatch.setattr(mt, "rebuild_catalog_async", lambda *a: "skipped")
+    monkeypatch.setattr(topics, "expand_keywords", lambda *a: calls.append("expand") or ["sample"])
+    monkeypatch.setattr(retrieval, "semantic_hits", lambda *a, **k: calls.append("semantic") or None)
+    monkeypatch.setitem(mt.HANDLERS, "ask", lambda *a: {"test": True})
+    monkeypatch.setitem(mt.LEGACY, "lb_ask", lambda *a: {"test": True})
+    token = remote.app.store.new_personal("test", scope=scope)["token"]
+    tools = {t["name"]: t for t in mcp_post(remote, token).json()["result"]["tools"]}
+    assert ("ask" in tools) == model
+    for name in ("topics","selections"):
+        assert tools[name]["annotations"]["readOnlyHint"] == (not edit)
+        assert ("list" in tools[name]["inputSchema"]["properties"]["action"]["enum"])
+        assert not tool(remote, token, name, {"action":"list"})[0]
+    for name in ("ask", "lb_ask"):
+        assert tool(remote, token, name, {"question":"test"})[0] == (not model)
+    err, result = tool(remote, token, "topics", {"action":"create","name":"sample"})
+    assert err == (not edit)
+    assert ("expand" in calls) == (edit and model)
+    if not edit:
+        assert result["error"] == "INSUFFICIENT_SCOPE"
+        for name, action in (("topics","delete"),("topics","update"),("selections","save")):
+            assert tool(remote, token, name, {"action":action})[1]["error"] == "INSUFFICIENT_SCOPE"
+    assert not tool(remote, token, "search", {"query":"鱼片"})[0]
+    assert ("semantic" in calls) == model
+    calls.clear()
+    assert not tool(remote, token, "lb_retrieve", {"question":"鱼片"})[0]
+    assert ("semantic" in calls) == model
+    # Another token must not inherit the last connection's tool set.
+    plain = remote.app.store.new_personal("default")["token"]
+    assert "ask" not in [t["name"] for t in mcp_post(remote, plain).json()["result"]["tools"]]
+    assert "ask" in [t["name"] for t in mt.listed_tools()]
+
+
+def test_explicit_remote_consent_survives_refresh_without_expansion(remote):
+    import re
+    cid = httpx.post(remote.base + "/oauth/register", json={"redirect_uris":[remote_probe.CALLBACK]}).json()["client_id"]
+    for requested, selected, expected in (("read edit model", ["edit"], "read edit"),
+                                          ("read model", ["model"], "read model"),
+                                          ("read", [], "read"), ("", [], "read")):
+        verifier, challenge = _pkce()
+        page = httpx.get(remote.base+"/oauth/authorize", params={"client_id":cid,"response_type":"code",
+            "redirect_uri":remote_probe.CALLBACK,"code_challenge":challenge,"code_challenge_method":"S256","scope":requested})
+        assert " checked" not in page.text
+        for opt in ("edit","model"):
+            assert (f'name="{opt}"' in page.text) == (not requested or opt in requested.split())
+        rid = re.search(r'name="request_id" value="([^"]+)"', page.text).group(1)
+        r = httpx.post(remote.base+"/oauth/approve",data={"request_id":rid,"passphrase":PASS, **{x:"1" for x in selected}})
+        code = parse_qs(urlsplit(r.headers["location"]).query)["code"][0]
+        tok = exchange(remote,cid,verifier,code).json()
+        assert tok["scope"] == expected
+        refreshed = httpx.post(remote.base+"/oauth/token", data={"grant_type":"refresh_token","refresh_token":tok["refresh_token"],"client_id":cid}).json()
+        assert refreshed["scope"] == expected
+        assert rstore.AuthStore(remote.state).authenticate(refreshed["access_token"])["scope"] == expected
+
+
+def test_folder_only_search_never_reads_archive_suggestions_or_records_history(remote, monkeypatch):
+    from link_brain import mcp_tools as mt
+    remote.set_folders(["其他资料"])
+    calls = []
+    for fn in ("_album_names","_tag_suggestions","record_search"):
+        monkeypatch.setattr(mt, fn, lambda *a, **kw: calls.append(1) or [])
+    token = remote.app.store.new_personal("folder")["token"]
+    for arg in ("tag","album"):
+        err, result = tool(remote, token, "search", {arg:"sample","query":"sample"})
+        assert not err and result["found"] == 0 and "note" not in result
+    assert calls == []

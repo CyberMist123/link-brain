@@ -103,6 +103,15 @@ async function testHiddenMedia() {
   assert.strictEqual(hiddenMediaMod.rewriteContainer(visWrap, 'Web/Xiaohongshu/note.md', adapter), 0);
   assert.strictEqual(visImg.getAttribute('src'), '../../_archive/xiaohongshu/id1/raw/v0001/assets/image-01.jpg');
 
+  const saved = D.createElement('div');
+  const embed = saved.createEl('span', { cls: 'internal-embed is-unresolved' });
+  const cover = '._archive/xiaohongshu/demo/raw/v0001/assets/image-001.webp';
+  embed.setAttribute('src', cover);
+  embed.setAttribute('width', '110');
+  assert.equal(hiddenMediaMod.rewriteContainer(saved, 'Saved/result.md', adapter), 1);
+  assert.equal(saved.querySelector('img').getAttribute('src'), 'app://local/V/' + cover);
+  assert.equal(saved.querySelector('img').getAttribute('width'), '110');
+
   // 隐藏布局：img + video poster + source src + audio src 全改写，保留 loading="lazy" 与宽高，video.load() 调一次
   const hidWrap = D.createElement('div');
   const img = D.createElement('img');

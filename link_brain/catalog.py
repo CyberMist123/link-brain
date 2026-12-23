@@ -32,7 +32,7 @@ from .note import annotation_text
 from .ocrtext import clean_ocr
 from .retrieval import pinyin_text
 
-CATALOG_NAME = "小红书收藏目录.md"
+CATALOG_NAME = "LWA收藏目录.md"   # 1221 作者定的新装默认名；已有的库按页头标记认文件，改没改名都不动
 DATA_NAME = "catalog-data.json"
 # 1015：检索全文（search_fields）和整音节拼音占了 catalog-data 九成（15.8MB 里 14MB），目录首开不需要——
 # 拆进这份，按 id 存；页面第一次真搜索时才读（catalog-search.js ensureSearchIndex），Python 读方经 merge_search_index 并回。
@@ -508,8 +508,9 @@ def collect(vault: Path, source: str | None = None, *, skipped: list[dict[str, s
         album_map = {}
     if not base.is_dir():
         return items
+    events = storage.latest_deletions(vault)
     for obj_dir in sorted(base.iterdir()):
-        if not obj_dir.is_dir():
+        if not obj_dir.is_dir() or events.get((source, obj_dir.name), {}).get("op") == "delete":
             continue
         try:
             item = _collect_one(vault, source, obj_dir, big_cats, album_map)
@@ -797,6 +798,7 @@ def library_pages(vault):
     defaults = {"catalog": CATALOG_NAME, "chat": "收藏搜索.md", "starred": "星标收藏.md", "trash": "回收站.md", "wiki": "Wiki.md",
                 "bili-pending": "B站挑选.md"}
     pages = dict(defaults)
+    known: set[str] = set()
     for file in vault.glob("*.md"):
         text = file.read_text(encoding="utf-8")
         role = next((key for key in defaults if f"lb-page: {key}\n" in text[:300]), None)
@@ -809,6 +811,14 @@ def library_pages(vault):
                 role = "trash"  # 第 3 批以前的回收站页没有页头标记
         if role:
             pages[role] = file.name
+            known.add(role)
+    # 默认名被用户自己的笔记占着（没有我们的页头标记）→ 换个没人用的名字，绝不盖掉
+    for role, name in defaults.items():
+        if role not in known and (vault / name).exists():
+            stem, n = name[:-3], 2
+            while (vault / f"{stem} {n}.md").exists():
+                n += 1
+            pages[role] = f"{stem} {n}.md"
     return pages
 
 

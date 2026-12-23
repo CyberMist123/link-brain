@@ -11,6 +11,30 @@ const hiddenMedia = require('./hidden-media.js');
 const VIEW_TYPE = 'link-brain-agent-view';
 const AGENT_SUFFIX_RE = /\/derived\/agent\.md$/i;
 
+// 1220 作者：一个复制 md 文件本身（能直接贴进微信 / AI 对话框当附件），一个复制文字；图标要能分清、不要边框、不要一排长字
+const svg = d => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const COPY_ICONS = {
+  file: svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zm0 0v5h5M8.5 17v-4.5l2 2.3 2-2.3V17m3-4.5V17m-1.3-1.3 1.3 1.3 1.3-1.3"/>'),
+  text: svg('<path d="M5 7V5h14v2M12 5v14m-3 0h6"/>'),
+  save: svg('<path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"/>'),
+};
+
+// Markdown → 能直接贴进聊天框的纯文字：去掉语法符号，字和链接文字都留
+function mdToText(md) {
+  return String(md || '').replace(/\r\n/g, '\n')
+    .replace(/^---\n[\s\S]*?\n---\n+/, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2').replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)/g, '$1')
+    .replace(/^\s*(?:```|~~~).*$/gm, '')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/^\s{0,3}(?:>\s?)+/gm, '')
+    .replace(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/==([^=\n]+)==/g, '$1').replace(/~~([^~\n]+)~~/g, '$1').replace(/`([^`\n]+)`/g, '$1')
+    .replace(/<\/?[a-z][^>\n]*>/gi, '')
+    .replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 function stripLinkDecor(raw) {
   let s = String(raw || '').trim();
   if (!s) return '';
@@ -251,8 +275,36 @@ module.exports = function createAgentView(obsidian, plugin, deps = {}) {
         }
         const badge = D.createElement('span');
         badge.className = 'lb-agent-badge';
-        badge.textContent = '只读 · 机读版';
+        badge.textContent = '机读版';
         left.appendChild(badge);
+        const action = (label, icon, run) => {
+          const button = D.createElement('button');
+          button.type = 'button';
+          button.className = 'lb-agent-act';
+          button.innerHTML = icon;
+          button.setAttribute('aria-label', label);
+          const name = D.createElement('span');
+          name.textContent = label;
+          button.appendChild(name);
+          button.onclick = async () => {
+            try { await run(); }
+            catch (e) { plugin.notify?.(label + '失败：' + e.message, { kind: 'error' }); }
+          };
+          left.appendChild(button);
+        };
+        const fileName = (resolvedTitle || '机读版').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 80) + '.md';
+        if (typeof plugin.copyTextAsFile === 'function' && !obsidian?.Platform?.isMobile) action('复制文件', COPY_ICONS.file, () => plugin.copyTextAsFile(fileName, md));
+        action('复制文字', COPY_ICONS.text, async () => {
+          await D.defaultView.navigator.clipboard.writeText(mdToText(md));
+          plugin.notify?.('已复制纯文字');
+        });
+        action('导出', COPY_ICONS.save, () => {
+          const link = D.createElement('a');
+          link.download = fileName;
+          link.href = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        });
         const pathEl = D.createElement('span');
         pathEl.className = 'lb-agent-path';
         pathEl.textContent = fullPath;
@@ -449,3 +501,4 @@ module.exports.isAgentPath = isAgentPath;
 module.exports.resolveAgentPath = resolveAgentPath;
 module.exports.extractTitleFromMarkdown = extractTitleFromMarkdown;
 module.exports.stripLinkDecor = stripLinkDecor;
+module.exports.mdToText = mdToText;

@@ -1662,6 +1662,8 @@ def render_object(
     ensure_css_snippet()
     object_dir = storage.object_dir(source_key, source_id)
     meta_path = object_dir / "meta.json"
+    # D：开工记下这一轮；删除中 / 已删抛 ObjectGone，没屏蔽却缺 meta 照旧 FileNotFoundError（以前只看 meta 在不在）
+    epoch = storage.object_epoch(source_key, source_id)
     if not meta_path.exists():
         raise FileNotFoundError(f"没有归档过: {source_key}/{source_id}")
 
@@ -1705,138 +1707,142 @@ def render_object(
             extracted_doc, llm_mod.input_sig(vision_doc, llm_mod.load_transcript(source_key, source_id)))   # 1209
         if stale:
             try:
-                extracted_doc = llm_mod.extract(source_key, source_id, force=re_extract, verbose=verbose)
+                extracted_doc = llm_mod.extract(source_key, source_id, force=re_extract, verbose=verbose, epoch=epoch)
+            except storage.ObjectGone:
+                raise   # D：概要写回时发现这篇删了——整篇放弃，不登记问题
             except Exception as exc:  # noqa: BLE001 - 10-04 入档不被阻断：概要出意外，笔记照样写出来，问题记下来当场 / 夜里补
                 _soft_fail("enrich.summary", "概要", exc, meta.get("item_id"), meta.get("title"))
     extracted = llm_mod.extracted_data(extracted_doc)
 
-    transcript_path = derived_dir / 'transcript.json'
-    transcript_doc = storage.read_json(transcript_path) if transcript_path.exists() else {}
-    transcript = transcript_doc.get('text', '')
-    source_doc['note']['transcript'] = transcript
-    if transcript_doc.get('status') == 'failed':
-        from .problems import redact   # 失败原因里可能有本机路径，机读版会给远程读
-        source_doc['note']['transcript_error'] = ' '.join(redact(transcript_doc.get('error') or '没记原因').split())[:200].rstrip('。')
-    source_doc['note']['screen_text'] = (transcript_doc.get('screen') or {}).get('text', '')
-    source_doc['note']['screen_v'] = (transcript_doc.get('screen') or {}).get('v')  # 10-08：v2 起画面文字按 OCR 行存，旧的是一帧一行
-    if not (source_doc['note'].get('title') or meta.get('title')):
-        # 1031：没标题的小红书拿正文开头当标题，正文末尾那串「#果汁[话题]#」不算标题；
-        # 1101 自查：正文只有话题串的（如「#生活需要分享欲[话题]#」）去掉后是空的——接着往下找（图片文字），再没有就用话题名，不落成「视频收藏」
-        def clean(t):
-            return re.sub(r'\s+', ' ', TOPIC_TOKEN_RE.sub('', str(t or ''))).strip(' #')[:30]
-        body = source_doc['note'].get('body') or ''
-        candidates = [(extracted or {}).get('title'), transcript.split('。')[0], body,
-                      *(x.get('ocr') for x in vision_doc.get('images', []) if x.get('ocr'))]
-        title = next((c for c in map(clean, candidates) if c), '')
-        if not title:
-            topics = ' '.join(m.group(1).strip() for m in TOPIC_TOKEN_RE.finditer(str(body)))
-            title = topics[:30] or ('视频收藏' if source_doc['note'].get('kind') == 'video' else '图文收藏')
-        meta['title'] = title
-        source_doc['note']['title'] = title
-        # 1024：只补 title 这一个键，锁里重读再写（别拿开头读的旧副本整份写回）
-        storage.update_json(meta_path, lambda m: None if m.get('title') else m.update(title=title),
-                            lock_name=storage.obj_lock_name(meta['item_id']))
-        conn = index_mod.connect()
-        conn.execute('UPDATE objects SET title=? WHERE item_id=?', (title, meta['item_id']))
-        conn.commit(); conn.close()
+    # D：从这里起是写盘段——单篇锁里复查还活着、还是开工那一轮，再读现有笔记、写可见笔记 / agent.md / meta（锁不罩模型调用）
+    with storage.write_back(source_key, source_id, epoch=epoch):
+        transcript_path = derived_dir / 'transcript.json'
+        transcript_doc = storage.read_json(transcript_path) if transcript_path.exists() else {}
+        transcript = transcript_doc.get('text', '')
+        source_doc['note']['transcript'] = transcript
+        if transcript_doc.get('status') == 'failed':
+            from .problems import redact   # 失败原因里可能有本机路径，机读版会给远程读
+            source_doc['note']['transcript_error'] = ' '.join(redact(transcript_doc.get('error') or '没记原因').split())[:200].rstrip('。')
+        source_doc['note']['screen_text'] = (transcript_doc.get('screen') or {}).get('text', '')
+        source_doc['note']['screen_v'] = (transcript_doc.get('screen') or {}).get('v')  # 10-08：v2 起画面文字按 OCR 行存，旧的是一帧一行
+        if not (source_doc['note'].get('title') or meta.get('title')):
+            # 1031：没标题的小红书拿正文开头当标题，正文末尾那串「#果汁[话题]#」不算标题；
+            # 1101 自查：正文只有话题串的（如「#生活需要分享欲[话题]#」）去掉后是空的——接着往下找（图片文字），再没有就用话题名，不落成「视频收藏」
+            def clean(t):
+                return re.sub(r'\s+', ' ', TOPIC_TOKEN_RE.sub('', str(t or ''))).strip(' #')[:30]
+            body = source_doc['note'].get('body') or ''
+            candidates = [(extracted or {}).get('title'), transcript.split('。')[0], body,
+                          *(x.get('ocr') for x in vision_doc.get('images', []) if x.get('ocr'))]
+            title = next((c for c in map(clean, candidates) if c), '')
+            if not title:
+                topics = ' '.join(m.group(1).strip() for m in TOPIC_TOKEN_RE.finditer(str(body)))
+                title = topics[:30] or ('视频收藏' if source_doc['note'].get('kind') == 'video' else '图文收藏')
+            meta['title'] = title
+            source_doc['note']['title'] = title
+            # 1024：只补 title 这一个键，锁里重读再写（别拿开头读的旧副本整份写回）
+            storage.update_json(meta_path, lambda m: None if m.get('title') else m.update(title=title),
+                                lock_name=storage.obj_lock_name(meta['item_id']))
+            conn = index_mod.connect()
+            conn.execute('UPDATE objects SET title=? WHERE item_id=?', (title, meta['item_id']))
+            conn.commit(); conn.close()
 
-    visible_dir = storage.visible_dir(source_key)   # 1029：按来源分目录（Web/Xiaohongshu、Web/Bilibili）
-    visible_dir.mkdir(parents=True, exist_ok=True)
-    clean_path = resolve_visible_path(
-        visible_dir,
-        source_doc["note"].get("title") or meta.get("title") or "",
-        source_id,
-        meta["item_id"],
-    )
-    visible_path = Path(target) if target else clean_path
+        visible_dir = storage.visible_dir(source_key)   # 1029：按来源分目录（Web/Xiaohongshu、Web/Bilibili）
+        visible_dir.mkdir(parents=True, exist_ok=True)
+        clean_path = resolve_visible_path(
+            visible_dir,
+            source_doc["note"].get("title") or meta.get("title") or "",
+            source_id,
+            meta["item_id"],
+        )
+        visible_path = Path(target) if target else clean_path
 
-    old_visible = None if target else meta.get("visible_note")
-    old_path = storage.vault_root() / old_visible if old_visible else None
-    if not target and (old_path is None or not old_path.exists()):
-        # 1001（审计 render-8）：meta 记的路径没文件了 = 用户在 Obsidian 里改了名或挪了位置。
-        # 先按 frontmatter 的 item_id 在可见目录（含子目录）里找回那份，沿用用户的名字和位置，别另写一份干净的
-        found = find_visible_by_item_id(meta["item_id"])
-        if found:
-            old_path = found[0]
-            if old_path != visible_path:
-                meta["visible_note_pinned"] = True  # 用户自己定的名字 / 位置：之后标题变了也不挪回去
-            if len(found) > 1:
-                print(f"[render] {meta['item_id']} 可见目录里有 {len(found)} 份同一篇，沿用最新改动的 "
-                      f"{old_path.name}", file=sys.stderr)
-    if old_path is not None and old_path.exists() and old_path != visible_path:
-        old_text = old_path.read_text(encoding="utf-8")
-        if frontmatter_broken(old_text):
-            # 1001（审计 ui-5）：YAML 写坏了不等于「别人的文件」——原地保留、不改名，记一笔让人去修
-            print(f"[render] 警告：{old_path.name} 的属性（frontmatter）写坏了，原样保留、不改名；"
-                  "在 Obsidian 里修好那几行即可", file=sys.stderr)
-            visible_path = old_path
-        elif meta.get("visible_note_pinned") and frontmatter_item_id(old_text) == meta["item_id"]:
-            visible_path = old_path
-    elif old_path is not None and old_path.exists() and frontmatter_broken(old_path.read_text(encoding="utf-8")):
-        print(f"[render] 警告：{old_path.name} 的属性（frontmatter）写坏了，原样保留；"
-              "在 Obsidian 里修好那几行即可", file=sys.stderr)
-
-    # 目标文件上可能已经躺着同一个对象的另一份（改名前后各一份）——先并、再删旧的，别盖掉手写内容
-    target_text = None
-    if visible_path.exists() and owner_item_id(visible_path) == meta["item_id"]:
-        target_text = visible_path.read_text(encoding="utf-8")
-
-    existing_text = target_text
-    if old_path is not None:
-        if old_path.exists() and old_path != visible_path:
-            # 改名的情况：两份文件都在，手写内容取并集再删旧的
+        old_visible = None if target else meta.get("visible_note")
+        old_path = storage.vault_root() / old_visible if old_visible else None
+        if not target and (old_path is None or not old_path.exists()):
+            # 1001（审计 render-8）：meta 记的路径没文件了 = 用户在 Obsidian 里改了名或挪了位置。
+            # 先按 frontmatter 的 item_id 在可见目录（含子目录）里找回那份，沿用用户的名字和位置，别另写一份干净的
+            found = find_visible_by_item_id(meta["item_id"])
+            if found:
+                old_path = found[0]
+                if old_path != visible_path:
+                    meta["visible_note_pinned"] = True  # 用户自己定的名字 / 位置：之后标题变了也不挪回去
+                if len(found) > 1:
+                    print(f"[render] {meta['item_id']} 可见目录里有 {len(found)} 份同一篇，沿用最新改动的 "
+                          f"{old_path.name}", file=sys.stderr)
+        if old_path is not None and old_path.exists() and old_path != visible_path:
             old_text = old_path.read_text(encoding="utf-8")
-            existing_text = (
-                merge_existing(target_text, old_text) if target_text is not None else old_text
-            )
-            old_path.unlink()
-        elif old_path.exists():
-            # 同一个文件：**原文照用**。merge_existing 只留 frontmatter + 留言层，
-            # 拿它当 existing_text 会把 content 层（连带 Owner 划的 ==重点==）洗掉。
-            existing_text = old_path.read_text(encoding="utf-8")
-    if target and visible_path.exists():
-        existing_text = visible_path.read_text(encoding="utf-8")
-    if existing_override is not None:
-        existing_text = existing_override
-    elif existing_text:
-        # 批次 D · F1-c：块外有手写 / 机器碎片 → 重写前先存一份快照（丢掉的碎片在快照里有原样）
-        human, machine = stray_human_lines(existing_text)
-        if human or machine:
-            from . import history as history_mod
-            try:
-                history_mod.snapshot(object_dir, existing_text, "render")
-            except OSError as exc:
-                print(f"[render] 快照没存上：{exc}", file=sys.stderr)
-    if target and visible_path.resolve() != clean_path.resolve():
-        meta["visible_note_pinned"] = True
+            if frontmatter_broken(old_text):
+                # 1001（审计 ui-5）：YAML 写坏了不等于「别人的文件」——原地保留、不改名，记一笔让人去修
+                print(f"[render] 警告：{old_path.name} 的属性（frontmatter）写坏了，原样保留、不改名；"
+                      "在 Obsidian 里修好那几行即可", file=sys.stderr)
+                visible_path = old_path
+            elif meta.get("visible_note_pinned") and frontmatter_item_id(old_text) == meta["item_id"]:
+                visible_path = old_path
+        elif old_path is not None and old_path.exists() and frontmatter_broken(old_path.read_text(encoding="utf-8")):
+            print(f"[render] 警告：{old_path.name} 的属性（frontmatter）写坏了，原样保留；"
+                  "在 Obsidian 里修好那几行即可", file=sys.stderr)
 
-    storage.write_text_if_changed(
-        visible_path,
-        render_visible_md(
-            source=source_doc,
-            manifest=manifest,
-            meta=meta,
-            object_rel=object_rel,
-            existing_text=existing_text,
-            extracted=extracted,
-        ),
-    )
+        # 目标文件上可能已经躺着同一个对象的另一份（改名前后各一份）——先并、再删旧的，别盖掉手写内容
+        target_text = None
+        if visible_path.exists() and owner_item_id(visible_path) == meta["item_id"]:
+            target_text = visible_path.read_text(encoding="utf-8")
 
-    derived_dir.mkdir(parents=True, exist_ok=True)
-    storage.write_text_if_changed(
-        derived_dir / "agent.md",
-        render_agent_md(
-            source=source_doc, vision=vision_doc, meta=meta, extracted=extracted
-        ),
-    )
+        existing_text = target_text
+        if old_path is not None:
+            if old_path.exists() and old_path != visible_path:
+                # 改名的情况：两份文件都在，手写内容取并集再删旧的
+                old_text = old_path.read_text(encoding="utf-8")
+                existing_text = (
+                    merge_existing(target_text, old_text) if target_text is not None else old_text
+                )
+                old_path.unlink()
+            elif old_path.exists():
+                # 同一个文件：**原文照用**。merge_existing 只留 frontmatter + 留言层，
+                # 拿它当 existing_text 会把 content 层（连带 Owner 划的 ==重点==）洗掉。
+                existing_text = old_path.read_text(encoding="utf-8")
+        if target and visible_path.exists():
+            existing_text = visible_path.read_text(encoding="utf-8")
+        if existing_override is not None:
+            existing_text = existing_override
+        elif existing_text:
+            # 批次 D · F1-c：块外有手写 / 机器碎片 → 重写前先存一份快照（丢掉的碎片在快照里有原样）
+            human, machine = stray_human_lines(existing_text)
+            if human or machine:
+                from . import history as history_mod
+                try:
+                    history_mod.snapshot(object_dir, existing_text, "render")
+                except OSError as exc:
+                    print(f"[render] 快照没存上：{exc}", file=sys.stderr)
+        if target and visible_path.resolve() != clean_path.resolve():
+            meta["visible_note_pinned"] = True
 
-    rel_visible = str(visible_path.relative_to(storage.vault_root())).replace("\\", "/")
-    meta["visible_note"] = rel_visible
-    owned = {"visible_note": rel_visible}
-    if meta.get("visible_note_pinned"):
-        owned["visible_note_pinned"] = True
-    # 1024：render 只管可见笔记的位置这两个键；锁里重读再改，渲染期间别的入口写进来的键不被旧副本盖掉
-    storage.update_json(meta_path, lambda m: m.update(owned), lock_name=storage.obj_lock_name(meta["item_id"]))
+        storage.write_text_if_changed(
+            visible_path,
+            render_visible_md(
+                source=source_doc,
+                manifest=manifest,
+                meta=meta,
+                object_rel=object_rel,
+                existing_text=existing_text,
+                extracted=extracted,
+            ),
+        )
+
+        derived_dir.mkdir(parents=True, exist_ok=True)
+        storage.write_text_if_changed(
+            derived_dir / "agent.md",
+            render_agent_md(
+                source=source_doc, vision=vision_doc, meta=meta, extracted=extracted
+            ),
+        )
+
+        rel_visible = str(visible_path.relative_to(storage.vault_root())).replace("\\", "/")
+        meta["visible_note"] = rel_visible
+        owned = {"visible_note": rel_visible}
+        if meta.get("visible_note_pinned"):
+            owned["visible_note_pinned"] = True
+        # 1024：render 只管可见笔记的位置这两个键；锁里重读再改，渲染期间别的入口写进来的键不被旧副本盖掉
+        storage.update_json(meta_path, lambda m: m.update(owned), lock_name=storage.obj_lock_name(meta["item_id"]))
 
     if verbose:
         print(f"[render] {meta['item_id']} -> {rel_visible}")
@@ -1868,8 +1874,8 @@ def render_item(
     if vision:
         try:
             vision_mod.build_vision(source_key, source_id, verbose=verbose)
-        except FileNotFoundError:
-            raise  # 根本没归档过：照旧报给调用方
+        except (FileNotFoundError, storage.ObjectGone):
+            raise  # 根本没归档过 / D：已删——照旧报给调用方
         except Exception as exc:  # noqa: BLE001 - 10-04 入档不被阻断：识图出意外，用已有结果照样把笔记写出来
             _soft_fail("vision.layer1", "识图", exc, vision_mod._item_id(source_key, source_id))
     return render_object(
@@ -1883,7 +1889,7 @@ def run(args) -> int:
     conn = index_mod.connect()
     try:
         if getattr(args, "all", False):
-            rows = conn.execute("SELECT source, source_id FROM objects ORDER BY item_id").fetchall()
+            rows = index_mod.live_objects(conn, "o.source, o.source_id")   # D：排除删除中 / 已删
             targets = [(r["source"], r["source_id"]) for r in rows]
         elif args.target:
             row = index_mod.get_object(conn, args.target)
@@ -1912,7 +1918,7 @@ def run(args) -> int:
                 # 1024：默认不识图（不花钱、不联网）；显式 --vision 才跑。识图平时由 enrich 补
                 vision=bool(getattr(args, "vision", False)),
             )
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, storage.ObjectGone) as exc:
             print(f"跳过 {source_key}/{source_id}: {exc}", file=sys.stderr)
             continue
         print(f"{result['item_id']} -> {result['visible_note']}")

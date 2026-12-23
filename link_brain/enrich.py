@@ -34,6 +34,7 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_REGISTERED = 3  # 失败原因已登记在别的问题条目里（和 embed 同一约定，nightly.STEP_EXIT_REGISTERED）
 _CHILD_INCOMPLETE = 3  # 子进程跑完了但还缺东西（概要失败 / 有图没识出来）
+_CHILD_GONE = 5  # D：做到一半这篇被删了（或删除中）——不算失败、不记次数、不写 enrich-state
 _CHILD_API_FAILURE = 4  # 1008：还缺，但缺的原因是接口那一侧（key / 欠费 / 断网 / 限流）——不是这篇的错，不记失败次数
 API_STREAK_STOP = 2     # 同一批里连着几篇都撞接口故障就收手：一个原因一条，别逐篇白等、白烧重试
 
@@ -179,11 +180,16 @@ def load_state(source_key: str, source_id: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _save_state(source_key: str, source_id: str, state: dict[str, Any]) -> None:
+def _save_state(source_key: str, source_id: str, state: dict[str, Any], *, epoch=None) -> None:
+    # D：以前看「目录在不在」防复活——被别的写回建回的目录能骗过它。改成锁里复查这篇还活着
     path = state_path(source_key, source_id)
-    if not path.parent.exists():
+    try:
+        with storage.write_back(source_key, source_id, epoch=epoch):
+            if not path.parent.exists():
+                return
+            storage.atomic_write_text(path, json.dumps({**state, "updated_at": _now()}, ensure_ascii=False, indent=2))
+    except (storage.ObjectGone, FileNotFoundError):
         return
-    storage.atomic_write_text(path, json.dumps({**state, "updated_at": _now()}, ensure_ascii=False, indent=2))
 
 
 def mark_pending(source_key: str, source_id: str, reason: str = "新收藏") -> None:
@@ -273,7 +279,7 @@ def candidates(*, pending_only_marked: bool = False, bad: list[dict[str, Any]] |
 
     conn = index_mod.connect()
     try:
-        rows = conn.execute("SELECT source, source_id, first_archived_at FROM objects ORDER BY item_id").fetchall()
+        rows = index_mod.live_objects(conn, "o.source, o.source_id, o.first_archived_at")   # D：排除删除中 / 已删
     finally:
         conn.close()
     now = datetime.now().astimezone()
@@ -326,7 +332,10 @@ def _child(source_key: str, source_id: str, llm: bool) -> int:
     """子进程里真正干活：识图（缺的才调）+ 渲染（llm=True 时补概要）。"""
     from . import render as render_mod
 
-    render_mod.render_item(source_key, source_id, verbose=False, llm=llm, vision=True)
+    try:
+        render_mod.render_item(source_key, source_id, verbose=False, llm=llm, vision=True)
+    except storage.ObjectGone:
+        return _CHILD_GONE
     left = needs(source_key, source_id, llm=llm)
     if left:
         print(f"还缺：{'、'.join(left)}", file=sys.stderr)
@@ -368,6 +377,10 @@ def enrich_one(source_key: str, source_id: str, *, llm: bool = True, timeout: fl
     """补一篇。返回 {item_id, status: done|failed|deferred, error?}；并更新 enrich-state.json。"""
     cap = ITEM_TIMEOUT_SECONDS if timeout is None else max(1.0, min(timeout, ITEM_TIMEOUT_SECONDS))
     item_id = domain.item_id(source_key, source_id)   # S4：用实际来源（以前固定成小红书，B 站出了 xhs-BV…）
+    try:
+        epoch = storage.object_epoch(source_key, source_id)
+    except storage.ObjectGone:
+        return {"item_id": item_id, "status": "gone"}
     state = load_state(source_key, source_id)
     error = ""
     timed_out = False
@@ -383,6 +396,13 @@ def enrich_one(source_key: str, source_id: str, *, llm: bool = True, timeout: fl
     else:
         code, err, timed_out = run_limited(_child_argv(source_key, source_id, llm), cap)
         error = (err.splitlines() or [""])[-1][:300]
+    try:
+        if storage.object_epoch(source_key, source_id) != epoch:
+            code = _CHILD_GONE
+    except storage.ObjectGone:
+        code = _CHILD_GONE
+    if code == _CHILD_GONE:
+        return {"item_id": item_id, "status": "gone"}   # D：删了——跳过，不记失败、不写状态、不登记
     if timed_out and cap < ITEM_TIMEOUT_SECONDS:
         # 是这一批的时间预算到了、不是这篇卡死：不记失败，留着下次
         return {"item_id": item_id, "status": "deferred", "error": "时间预算到了，下次接着补"}
@@ -394,7 +414,7 @@ def enrich_one(source_key: str, source_id: str, *, llm: bool = True, timeout: fl
         new_state.pop("retry_after", None)
         if llm:
             new_state["pending"] = False
-        _save_state(source_key, source_id, new_state)
+        _save_state(source_key, source_id, new_state, epoch=epoch)
         problems.resolve("enrich.summary", item_id, "TRANSIENT.RETRY_EXHAUSTED")
         _synclog(source_key, source_id, item_id, before, [], "")
         return {"item_id": item_id, "status": "done"}
@@ -402,7 +422,7 @@ def enrich_one(source_key: str, source_id: str, *, llm: bool = True, timeout: fl
         # 接口那一侧的故障：原因已归并进 ai.<能力> 那一条（ai_health），这篇不记失败次数、不单独登记，留着接口好了再补
         left = needs(source_key, source_id, llm=llm)
         reason = "接口故障，等接口好了自动补（原因见问题面板的接口那一条）：还缺 " + "、".join(left)
-        _save_state(source_key, source_id, {**state, "last_error": reason})
+        _save_state(source_key, source_id, {**state, "last_error": reason}, epoch=epoch)
         _synclog(source_key, source_id, item_id, before, left, reason)
         return {"item_id": item_id, "status": "failed", "error": reason, "fails": int(state.get("fails") or 0),
                 "gave_up": False, "retry_after": None, "api_error": True}
@@ -414,7 +434,7 @@ def enrich_one(source_key: str, source_id: str, *, llm: bool = True, timeout: fl
     new_state = {**state, "fails": fails, "last_error": error}
     if retry_after:
         new_state["retry_after"] = retry_after
-    _save_state(source_key, source_id, new_state)
+    _save_state(source_key, source_id, new_state, epoch=epoch)
     if retry_after:
         # 第 4 批：不再报警。暂时放弃 = TRANSIENT（到 retry_after 自动捡回来），只记不推；
         # 底下那次失败的原因（接口故障 / key 失效…）llm.py / vision.py 已按码登记，key 失效那类会推一次
@@ -483,7 +503,7 @@ def enrich_items(targets: list[tuple[str, str]], *, llm: bool = True, deadline: 
         count["api_streak"] = count["api_streak"] + 1 if out.get("api_error") else 0
         if out["status"] == "done":
             done.append(out["item_id"])
-        elif out["status"] != "deferred":
+        elif out["status"] not in ("deferred", "gone"):
             failed.append(out)
             if verbose:
                 print(f"[enrich] {item_id} 没补成（第 {out.get('fails', 0)} 次）：{out['error']}", file=sys.stderr)
@@ -492,7 +512,7 @@ def enrich_items(targets: list[tuple[str, str]], *, llm: bool = True, deadline: 
     items = [(tiers[i] if tiers else NEW_FIRST, t) for i, t in enumerate(targets)]
     started = time.monotonic()
     rows = run_by_priority(items, work, deadline=deadline, only_new=only_new)
-    kinds = tally(rows, ("done",))
+    kinds = tally(rows, ("done",), ("gone",))
     return {"done": done, "failed": failed, "deferred": kinds["deferred"], "kinds": kinds,
             "used_s": round(time.monotonic() - started, 1)}
 

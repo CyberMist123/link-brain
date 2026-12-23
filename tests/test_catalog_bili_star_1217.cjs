@@ -282,5 +282,37 @@ const { makeDom, makeApp, dataviewBlock } = require('./_fakedom.cjs');
     assert.ok(!Q.A.notices.slice(n0).some(m => /没保存上|后台没回/.test(String(m))), '不误报失败：' + JSON.stringify(Q.A.notices.slice(n0)));
     assert.ok(Q.card('bili-BV9dd').querySelector('.lbc-star').classList.contains('is-on'), '卡片亮（P1、P2 收着）');
   }
+  // 1221 作者：多 P 的卡删整组；有一 P 没删掉，卡留着并说原因
+  {
+    const its = [item('bili-BV7ee', '视频 · P1', { platform: 'bilibili' }), item('bili-BV7ee_p2', '视频 · P2', { platform: 'bilibili' }),
+      item('bili-BV8ff', '另一个 · P1', { platform: 'bilibili' }), item('bili-BV8ff_p2', '另一个 · P2', { platform: 'bilibili' })];
+    const asked = [];
+    const pl = { settings: { hiddenCats: [] }, openLibraryPage() {}, openAttachments() {},
+      async deleteItems(ids) { asked.push(ids); return { results: ids.map(id => ({ item_id: id, status: id === 'bili-BV8ff_p2' ? 'failed' : 'deleted', error: id === 'bili-BV8ff_p2' ? '文件被占用' : '' })) }; } };
+    const D = await openCatalog({ items: its, plugin: pl });
+    // 勾选着删（P2 占用失败）：卡上的选中样子要和实际一致
+    {
+      const its2 = its.map(x => ({ ...x }));
+      const pl2 = { ...pl, deleteItems: async ids => ({ results: ids.map(id => ({ item_id: id, status: id === 'bili-BV8ff_p2' ? 'failed' : 'deleted', error: id === 'bili-BV8ff_p2' ? '文件被占用' : '' })) }) };
+      const S = await openCatalog({ items: its2, plugin: pl2 });
+      S.card('bili-BV8ff').querySelector('.lbc-check').onclick(ev()); await tick(5);
+      assert.ok(S.card('bili-BV8ff').classList.contains('is-selected'));
+      S.card('bili-BV8ff').oncontextmenu(ev()); await tick(5); S.menuItems().find(b => /^删除/.test(b.textContent)).onclick(ev()); await tick(5);
+      const c = S.card('bili-BV8ff');
+      assert.ok(c && !c.classList.contains('is-selected') && c.querySelector('.lbc-check').getAttribute('aria-pressed') !== 'true', '看起来也没选中');
+    }
+    for (const id of ['bili-BV7ee', 'bili-BV8ff']) { D.card(id).oncontextmenu(ev()); await tick(5); D.menuItems().find(b => /^删除（移到回收站）/.test(b.textContent)).onclick(ev()); await tick(5); }
+    assert.deepEqual(asked, [['bili-BV7ee', 'bili-BV7ee_p2'], ['bili-BV8ff', 'bili-BV8ff_p2']], '删的是整组');
+    assert.ok(!D.card('bili-BV7ee'), '整组删掉：卡没了');
+    assert.ok(D.card('bili-BV8ff'), '有一 P 没删掉：卡留着');
+    assert.ok(D.A.notices.some(m => /文件被占用/.test(String(m))), '说清原因');
+    assert.ok(!D.card('bili-BV8ff').classList.contains('is-selected'), '删了一半的卡不留选中');
+    // 解除占用后再删：已经删掉的那一 P 回 missing，也算删完
+    pl.deleteItems = async ids => { asked.push(ids); return { results: ids.map(id => ({ item_id: id, status: id === 'bili-BV8ff' ? 'missing' : 'deleted' })) }; };
+    const n0 = D.A.notices.length;
+    D.card('bili-BV8ff').oncontextmenu(ev()); await tick(5); D.menuItems().find(b => /^删除（移到回收站）/.test(b.textContent)).onclick(ev()); await tick(5);
+    assert.ok(!D.card('bili-BV8ff'), '重试删完：卡没了');
+    assert.ok(!D.A.notices.slice(n0).some(m => /没删掉/.test(String(m))), '不误报');
+  }
   console.log('PASS 1217: bili cards show check + star; folded multi-P star/unstar writes every part, rolls back on any part failing');
 })().catch(e => { console.error(e); process.exit(1); });

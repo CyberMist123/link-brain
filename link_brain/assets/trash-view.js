@@ -23,7 +23,9 @@ LB.style('lb-trash-style', `
 .lbt-wrap{max-width:820px;margin:0 auto;padding:22px 16px 40px;box-sizing:border-box;font-family:var(--lb-font-body);}
 .lbt-head{position:sticky;top:0;z-index:2;background:var(--lb-surface);display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px 16px;padding:0 0 12px;}
 .lbt-title{font-family:Georgia,'Playfair Display','Times New Roman',serif;font-style:italic;font-size:30px;font-weight:700;line-height:1.1;}
-.lbt-wrap .lb-page-nav{grid-column:1;grid-row:2;justify-self:start;padding:0;background:transparent;}
+.lbt-wrap .lb-page-nav{grid-column:1;grid-row:2;justify-self:start;gap:8px;padding:0;background:transparent;}
+.lbt-wrap .lb-page-nav button{font-size:14px;font-weight:500;background:var(--lb-surface)!important;color:var(--lb-ink);box-shadow:0 1px 4px #0000000c!important;}
+.lbt-wrap .lb-page-nav button:hover{box-shadow:0 2px 8px #00000018!important;}
 .lbt-tools{grid-column:2;grid-row:1;justify-self:end;}
 .lbt-note{grid-column:1/-1;font-size:var(--lb-fs-small);line-height:1.6;color:var(--lb-muted);margin:0;}
 .lbt-row{display:flex;gap:16px;align-items:center;padding:12px 0;border-bottom:1px solid var(--lb-line);position:relative;}
@@ -74,7 +76,7 @@ const tools = head.createEl('div', { cls: 'lbt-tools' });
 const nav = head.createEl('nav', { cls: 'lb-page-nav' });
 nav.createEl('button', { text: '浏览收藏' }).onclick = () => LB.openPage('catalog');
 nav.createEl('button', { text: '问收藏' }).onclick = () => LB.openPage('chat');
-nav.createEl('button', { text: 'WIKI' }).onclick = () => LB.openPage('wiki');
+LB.wikiJump(nav.createEl('button', { text: 'WIKI' })).onclick = () => LB.openPage('wiki');
 head.createEl('p', { cls: 'lbt-note', text: LB.mobile ? LB.MOBILE_ONLY_TEXT : (LB.layout === 'hidden' ? '在这里彻底删除的收藏不会再同步。回收站文件已位于隐藏目录，不会进入搜索索引。' : `在这里彻底删除的收藏不会再同步。建议在「设置 → 文件与链接 → 排除的文件」加 ${LB.trashDir}`) });
 const recsBox = wrap.createEl('div', { cls: 'lbt-recs' }); recsBox.hidden = true;
 const list =wrap.createEl('div', { cls: 'lbt-list' });

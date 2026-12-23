@@ -243,9 +243,11 @@ def test_unconfigured_is_unknown(monkeypatch):
 
 
 @pytest.mark.parametrize("fav_age,album_age,scope,mode", [
-    (None, None, "", "favorites"), (19, 80, "", "snapshot"),
-    (20, 72, "", "albums"), (72, 90, "", "favorites"),
-    (50, 10, "", "snapshot"), (25, 35, "comments", "favorites"),
+    (None, None, "", "favorites"), (19, 80, "", "favorites"),
+    (20, 72, "", "favorites"), (72, 90, "", "favorites"),
+    (6.85, None, "", "favorites"),    # 1221：晚上 21:09 手动读过，凌晨 4 点照读
+    (5, 80, "", "snapshot"),          # 23:00 读过：不到 6 小时，这晚只按名单补抓
+    (50, 4, "", "snapshot"), (25, 35, "comments", "favorites"),
     (30, 80, "favorites", "snapshot"), (80, None, "global", "stop")])
 def test_rotation(monkeypatch, fav_age, album_age, scope, mode):
     now = datetime.fromisoformat("2026-12-13T04:00:00+11:00")

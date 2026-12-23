@@ -145,6 +145,7 @@ def lib(monkeypatch):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE objects(item_id, source, source_id, kind, first_archived_at)")
+    conn.execute("CREATE TABLE tombstones(source, source_id)")
     monkeypatch.setattr(videos.index, "connect", lambda: _NoClose(conn))
     monkeypatch.setattr(videos, "_now", lambda: T0)
     monkeypatch.setattr(render, "render_object", lambda *a, **k: None)
@@ -158,8 +159,10 @@ def lib(monkeypatch):
         _video(source, sid, transcript)
         conn.execute("INSERT INTO objects VALUES(?,?,?,?,?)", (domain.item_id(source, sid), source, sid, "video", at))
     state.add = add
+    audio_sources = {}
 
     def fake_run(args, **kw):
+        audio_sources[args[-1]] = Path(args[args.index("-i") + 1]).parents[3].name
         open(args[-1], "wb").write(b"RIFF")
         return subprocess.CompletedProcess(args, 0, b"", b"")
     monkeypatch.setattr(videos.subprocess, "run", fake_run)
@@ -167,7 +170,7 @@ def lib(monkeypatch):
     monkeypatch.setattr(providers, "resolve", lambda name, *a, **k: {"mode": "capswriter", "port": 1})
 
     def fake_asr(path, cfg=None, **kw):
-        state.asr.append(path.parents[1].name)
+        state.asr.append(audio_sources[str(path)])
         clock.t += state.asr_cost
         return {"status": "ok", "text": "口播", "engine": "fake"}
     monkeypatch.setattr(asr, "transcribe", fake_asr)
@@ -348,6 +351,7 @@ def notes(monkeypatch):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE objects(item_id, source, source_id, kind, first_archived_at)")
+    conn.execute("CREATE TABLE tombstones(source, source_id)")
     from link_brain import index as index_mod
     monkeypatch.setattr(index_mod, "connect", lambda *a, **k: _NoClose(conn))
     monkeypatch.setattr(enrich, "_summary_configured", lambda: True)

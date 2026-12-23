@@ -33,7 +33,7 @@ const state = () => JSON.parse(globalThis.__lbState['lb:catalog']);
     plugin.settings.catalogTitle = '我的收藏';
     P.app.workspace.trigger('link-brain:catalog-prefs');
     assert.equal(t.textContent, '我的收藏'); assert.equal(t.dataset.text, '我的收藏', '改标题设置时刻线层一起换');
-    assert.ok(P.$('.lb-manage') && P.$('.lb-manage').textContent === '…编排和管理', '1031「编排 / 管理」并成「···」（1101 起和问收藏同一个省略号字符）');
+    assert.ok(P.$('.lb-manage') && P.$('.lb-manage').textContent === '编排和管理', '1031「编排 / 管理」并成「···」（1221 起三个点是画的，居中）');
     assert.ok(P.$('.lbc-tools').contains(P.$('.lb-manage')));
     // 1101 作者：右上角和问收藏 / Wiki 页同一个样子——只写要跳过去的「问收藏」「Wiki」（白底浅阴影小长方形），标题旁不再有切换
     assert.equal(P.$('.lbc-head .lb-space-switch'), null);

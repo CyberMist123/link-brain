@@ -147,6 +147,7 @@ def _catch_one(
             "status": "error",
             "url": url,
             "error": errtext(exc),
+            **({"code": exc.code} if isinstance(exc, sources.ItemRestricted) else {}),
         }
 
     if summary.get('status') == 'trashed':

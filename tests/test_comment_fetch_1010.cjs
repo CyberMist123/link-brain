@@ -64,9 +64,8 @@ function loadNoteActions(dom) {
       metadataCache: { getFileCache: () => ({ frontmatter: { link_brain: { item_id: 'xhs-n1' }, title: '做饭' } }) } };
     p.lbPath = x => x;
     p.notify = (m, o) => { notices.push(m); return {}; };
-    // 1217：先弹确认框；取消就什么都不做
-    const asked = []; let answer = false;
-    p.confirm = async o => { asked.push(o); return answer; };
+    const asked = [];
+    p.confirm = async o => { asked.push(o); return false; };
     const status = { text: '', hidden: true, setText(t) { this.text = t; } };
     p.taskStatusEl = status;
     const seenStatus = [];
@@ -90,10 +89,9 @@ function loadNoteActions(dom) {
     const later = [];
     ctx.setTimeout = (fn, ms) => { if (ms >= 8000) { later.push([fn, ms]); return 0; } return realSet(fn, ms); };   // 「过一会儿清掉」手动触发
     const n0 = spawned.length;
-    assert.equal(await p.fetchAllComments(file), null, '取消确认 → 不开始');
-    assert.equal(spawned.length, n0); assert.equal(asked.at(-1).title, '抓这篇的全部评论？'); assert.equal(asked.at(-1).ok, '开始抓');
-    answer = true;
     const res = await p.fetchAllComments(file);
+    assert.equal(asked.length, 0);
+    assert.equal(spawned.length, n0 + 1);
     ctx.setTimeout = realSet;
     const args = spawned.at(-1).args;
     assert.deepEqual([...args.slice(-5)], ['comments', 'xhs-n1', '--progress', '--wait-lock-min', '10'], '带 --progress、等号最多 10 分钟');
@@ -105,6 +103,9 @@ function loadNoteActions(dom) {
     assert.deepEqual(JSON.parse(JSON.stringify(res)), { ok: true, message: '评论已更新：12 条一级、40 条回复', code: 0 });
     assert.equal(p.running, null); assert.equal(p.runningProgress, '');
     assert.equal(later.length, 0, '不再留 8 秒'); assert.equal(p.commentFetch, null, '当场清掉');
+    plan = c => { c.feed(JSON.stringify({ ok: false, code: 'RATE_LIMITED', message: '请 30 分钟后重试' })); c.finish(5); };
+    await p.fetchAllComments(file);
+    assert.deepEqual(notices.slice(1), ['评论没抓完：请 30 分钟后重试']);
     // 等号等满：后端最后一行是一句人话（不是进度事件），照它说
     plan = c => { c.feed(JSON.stringify({ type: 'progress', stage: 'lock', text: '等号：后台补评论正在用小红书号，它这一篇补完就轮到这里（最多等 10 分钟）' }));
       c.feed(JSON.stringify({ ok: false, code: 'BUSY', message: '号一直被「后台补评论」占着，等了 10 分钟没轮到：过一会儿再点', results: [] })); c.finish(6); };

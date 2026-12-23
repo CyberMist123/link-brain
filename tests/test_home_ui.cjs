@@ -155,14 +155,14 @@ const PLAN = { ok: true, components: [
     const pane = dom.document.createElement('div');
     const stop = h.renderRun(pane, { sectionTextAI: () => {}, sectionVisionAI: () => {} });
     const go = pane.querySelector('.lb-run-go');
-    assert.equal(go.textContent, '一键装好', '没有后端：主按钮是「一键装好」');
+    assert.equal(go.textContent, '开始安装', '没有后端：主按钮是「开始安装」');
     assert.ok(!go.disabled, '能点（不等功能清单——没后端读不到）');
-    assert.match(pane.textContent, /还没有后端程序.*没有 Python 也行/);
+    assert.match(pane.textContent, /自动装好需要的程序.*不用管理员权限/);
     go.onclick(); await flush();
     const emit = events[0];
     emit({ stage: 'uv', label: '准备安装工具 uv', done: 1048576, total: 4194304, text: '1.0 / 4.0 MB', state: 'running' });
     await new Promise(r => setTimeout(r, 170));   // repaint 节流 120ms
-    assert.equal(pane.querySelector('.lb-run-go').textContent, '正在装后端…');
+    assert.equal(pane.querySelector('.lb-run-go').textContent, '正在安装…');
     assert.ok(pane.querySelector('.lb-run-go').disabled);
     assert.equal(pane.querySelectorAll('.lb-backend-steps .lb-run-step').length, 1, '装的时候逐步画');
     assert.match(pane.querySelector('.lb-run-step').textContent, /准备安装工具 uv.*1\.0 \/ 4\.0 MB/);
@@ -177,17 +177,17 @@ const PLAN = { ok: true, components: [
     mode = 'managed';
     resolveInstall({ ok: true, code: '', message: '后端装好了：link-brain 0.2.0' });
     await flush(20);
-    assert.match(pane.querySelector('.lb-run-result').textContent, /后端装好了：link-brain 0\.2\.0/, '完了只留一句结果');
+    assert.match(pane.querySelector('.lb-run-result').textContent, /先处理小红书/, '1221：点一次就接着装组件、跑完，最后只留一句结果');
     assert.equal(pane.querySelectorAll('.lb-run-step').length, 0, '跑完不列每一步');
     assert.equal(pane.querySelector('.lb-run-go').textContent, '一键装好 / 跑完', '装好后变回「一键装好 / 跑完」');
-    assert.equal(told.at(-1).m, '后端装好了：link-brain 0.2.0'); assert.equal(told.at(-1).o.kind, 'ok');
+    assert.ok(told.some(t => t.m === '后端装好了：link-brain 0.2.0' && t.o.kind === 'ok'));
     // 失败：码和原因留在这一块（{ok:false, code, message}，不抛），按钮回到「一键装好」能再点
     mode = 'missing'; told.length = 0;
     pane.querySelector('.lb-run-go').onclick(); await flush();
     resolveInstall({ ok: false, code: 'TRANSIENT.NETWORK', message: '下载 uv没连上：ECONNREFUSED' });
     await flush(20);
     assert.match(pane.querySelector('.lb-run-result.is-failed').textContent, /下载 uv没连上/);
-    assert.equal(pane.querySelector('.lb-run-go').textContent, '一键装好');
+    assert.equal(pane.querySelector('.lb-run-go').textContent, '开始安装');
     assert.equal(told.at(-1).o.kind, 'error'); assert.equal(told.at(-1).o.actions[0].label, '打开设置');
     // runAll 在没后端时先装：装不上就不往下跑 setup run
     q.backendInstall = () => ({ ensureBackend: async () => ({ ok: false, code: 'SKIPPED.NOT_CONFIGURED', message: '后端发布包还没发布' }) });
@@ -217,9 +217,9 @@ const PLAN = { ok: true, components: [
     // 1212 S6（astra-design §3.2「第一次安装」）：启动只带到「懒人安装」并提示，安装和同步由她点「一键装好 / 跑完」
     assert.equal(await h2.firstRun(), 'prompted');
     assert.deepEqual(r.settings.setup.selected, ['core', 'reader', 'ocr'], '新库：轻量版');
-    assert.match(told[0], /点「一键装好 \/ 跑完」开始安装并同步/);
+    assert.match(told[0], /还差一步：装读取和认字组件/);
     assert.equal(spawned, 0, '没点就不跑');
-    assert.equal(acts[0][0].label, '一键装好 / 跑完');
+    assert.equal(acts[0][0].label, '继续安装');
     await acts[0][0].run();
     assert.equal(told.at(-1), '正在别的', '点了按钮才走 runAll（这里遇上占用只提示）');
     // 1113：新库启用内置通用分类预设；老库不写这个键

@@ -73,6 +73,7 @@ async function openView(itemId, notePath) {
   video.currentTime = 20;
   A.ta.value = '看到这里了'; A.ta.oninput();
   await A.ta.onblur();
+  assert.equal(onDisk().starred, false, '普通批注和视频弹幕不收藏');
   const timed = onDisk().annotations.find(a => a.text === '看到这里了');
   assert.equal(timed.video_t, 12.346, '取开始写那一刻、3 位小数');
   assert.ok(timed.id && timed.ts, '其余字段照旧');
@@ -118,6 +119,7 @@ async function openView(itemId, notePath) {
   const X = await openView('xhs-n1', '_archive/xiaohongshu/n1/notes.json');
   assert.equal(X.dv.container.querySelector('.lba-vt-row'), null, '小红书笔记不出「弹幕时间」');
   await X.write('普通批注');
+  assert.equal(JSON.parse(disk.get('_archive/xiaohongshu/n1/notes.json')).starred, false, '写评论不收藏');
   assert.equal(JSON.parse(disk.get('_archive/xiaohongshu/n1/notes.json')).annotations[0].video_t, undefined);
   assert.equal(events.length, n0, '小红书笔记不发弹幕事件');
   console.log('PASS annot video_t 1031: B 站视频笔记 = 发弹幕（没有勾、没有时间行、开始写那一刻、没开始播不带）；走原来的 persist（合并 / 墓碑 / 改字保留 video_t）；时间标点了跳过去播；存完发 link-brain:annotations、danmaku 认得出；小红书不变');

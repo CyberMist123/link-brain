@@ -327,6 +327,8 @@ body.lb-actions-on .xhs-note .lb-scroll mark { cursor: pointer; }
 .lb-hl-pop .lb-hl-dot-purple { background: rgb(170, 120, 255) !important; }
 .lb-hl-pop .lb-hl-off { height: auto !important; padding: 1px 6px !important; border: 0 !important; background: transparent !important; color: var(--text-muted); font-size: 12px; }
 .lb-hl-pop .lb-hl-off:hover { color: var(--text-normal); }
+.lb-hl-pop .lb-hl-act { height: auto !important; padding: 2px 8px !important; border: 0 !important; background: transparent !important; color: var(--text-normal); font-size: 13px; line-height: 1.4; }
+.lb-hl-pop .lb-hl-act:hover { color: var(--text-muted); }
 /* 1015 作者：正文下面「视频文字稿 / 视频画面文字」折叠标题改小字、浅色 */
 .xhs-note details.lb-transcript > summary { font-size: 12px; color: var(--text-faint); font-weight: 400; cursor: pointer; }
 .xhs-note details.lb-transcript > summary:hover { color: var(--text-muted); }
@@ -592,10 +594,12 @@ body.lb-actions-on .xhs-note .lb-scroll mark { cursor: pointer; }
 .xhs-note .lb-media{position:relative;}
 .xhs-note .lb-carousel:has(video)::scroll-button(left),.xhs-note .lb-carousel:has(video)::scroll-button(right){content:none!important;display:none!important;}
 @supports selector(.lb-carousel::scroll-button(left)){
- .xhs-note .lb-carousel:not(:has(video))::scroll-button(left),.xhs-note .lb-carousel:not(:has(video))::scroll-button(right){position:absolute;top:50%;transform:translateY(-50%);z-index:5;width:34px;height:34px;border:0;border-radius:50%;color:white;background:rgb(0 0 0 / .45);font-size:28px;line-height:1;opacity:0;cursor:pointer;}
- .xhs-note .lb-carousel:not(:has(video)):has(.lb-slide:nth-child(2))::scroll-button(left){content:'‹';left:8px;right:auto;}
- .xhs-note .lb-carousel:not(:has(video)):has(.lb-slide:nth-child(2))::scroll-button(right){content:'›';right:8px;left:auto;}
+ /* 1220 作者「像素级复刻」小红书网页版：28px 圆、离边 16px、细线箭头；翻到头的那一侧变淡 */
+ .xhs-note .lb-carousel:not(:has(video))::scroll-button(left),.xhs-note .lb-carousel:not(:has(video))::scroll-button(right){position:absolute;top:50%;transform:translateY(-50%);z-index:5;width:28px;height:28px;padding:0;box-sizing:border-box;border:0;border-radius:50%;background:rgb(64 64 64 / .25) center/28px 28px no-repeat;backdrop-filter:blur(4px);opacity:0;cursor:pointer;}
+ .xhs-note .lb-carousel:not(:has(video)):has(.lb-slide:nth-child(2))::scroll-button(left){content:'';left:16px;right:auto;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Cpath d='M15.5 8.5L10 14l5.5 5.5' fill='none' stroke='white' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");}
+ .xhs-note .lb-carousel:not(:has(video)):has(.lb-slide:nth-child(2))::scroll-button(right){content:'';right:16px;left:auto;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Cpath d='M12.5 8.5L18 14l-5.5 5.5' fill='none' stroke='white' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");}
  .xhs-note .lb-carousel:hover::scroll-button(left),.xhs-note .lb-carousel:hover::scroll-button(right){opacity:1;}
+ .xhs-note .lb-carousel:hover::scroll-button(left):disabled,.xhs-note .lb-carousel:hover::scroll-button(right):disabled{opacity:.5;cursor:not-allowed;}
 }
 .xhs-note .lb-counter{right:48px;}
 .xhs-note .lb-carousel:has(video) .lb-slide:not(:has(video)){display:none!important;}

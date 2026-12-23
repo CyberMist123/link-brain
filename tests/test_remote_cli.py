@@ -81,6 +81,12 @@ def test_passphrase_via_stdin_and_tokens(capsys, monkeypatch, tmp_path):
     assert code == 0 and out["token"].startswith("lbr_p_") and out["id"].startswith("pt_")
     assert out["token"] not in (rstore.state_dir() / "auth.json").read_text("utf-8")
     assert rstore.AuthStore().authenticate(out["token"])["label"] == "Claude 桌面"
+    assert rstore.AuthStore().authenticate(out["token"])["scope"] == "read"
+    code, extra = run_cli(capsys, ["remote","token","new","--allow-edit","--allow-model"])
+    assert code == 0
+    assert rstore.AuthStore().authenticate(extra["token"])["scope"] == "read edit model"
+    assert rstore.AuthStore().authenticate(out["token"])["scope"] == "read"
+    assert rstore.AuthStore().revoke_personal(extra["id"])
     code, out2 = run_cli(capsys, ["remote", "token", "revoke", out["id"]])
     assert code == 0 and rstore.AuthStore().authenticate(out["token"]) is None
     code, out3 = run_cli(capsys, ["remote", "token", "revoke", out["id"]])

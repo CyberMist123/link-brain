@@ -307,7 +307,18 @@ def call_text(instruction, input_text, settings):
     from .text_stream import call
     from . import usage
     with usage.tag('ask'):
-        return call(instruction, input_text, settings.get('textAI') or {}, _ON_DELTA.get())
+        cfg = settings.get("textAI") or {}
+        result = call(instruction, input_text, cfg, _ON_DELTA.get())
+        if cfg.get("mode") == "http":
+            from . import ai_health
+            entry = settings.get("_askEntry", "")
+            if result.get("code") == "NEEDS_HUMAN.AUTH_FAILED":
+                ai_health.record("textAI", result, cfg={**cfg, "_askEntry": entry})
+            elif result.get("status") == "ok":
+                failed = ai_health.status().get("textAI")
+                if failed and failed.get("entry") == entry and failed.get("code") == "NEEDS_HUMAN.AUTH_FAILED":
+                    ai_health.clear("textAI")
+        return result
 
 
 _REAL_CALL_TEXT = call_text

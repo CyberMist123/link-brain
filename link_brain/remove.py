@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -19,6 +20,82 @@ def _trash_path(relative: str) -> Path:
     if not target.is_relative_to(root) or target == root:
         raise ValueError('回收站路径越界')
     return target
+
+
+class TrashConflict(Exception):
+    """两侧都有同一个文件、内容不同——两份都保留，不自动合并；这篇停在当前状态（删除 = pending，恢复 = 未解除屏蔽），如实报。"""
+
+
+class TrashIncomplete(Exception):
+    """文件还没挪完（被占用等）。删除停在 pending（屏蔽已生效，同步不会拉回），下次删除 / 恢复 / 回收站命令接着做。"""
+
+
+def _same(a: Path, b: Path) -> bool:
+    if a.stat().st_size != b.stat().st_size:
+        return False
+    with a.open("rb") as left, b.open("rb") as right:
+        while chunk := left.read(1024 * 1024):
+            if chunk != right.read(len(chunk)):
+                return False
+        return not right.read(1)
+
+
+def _merge_move(src: Path, dst: Path) -> list[str]:
+    """把 src（文件或目录）挪到 dst，可续做、不丢文件：
+    - dst 没有 → 同卷改名（要么整份过去要么不动；被占用抛 PermissionError，不再退回「先复制再逐个删」）
+    - 两边都有、同内容 → 删 src 那份；内容不同 → 两份都留，记冲突
+    任何时刻每个文件至少有一份完整的。返回冲突路径清单。"""
+    if not src.exists():
+        return []
+    if not dst.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(src, dst)
+        return []
+    if src.is_file():
+        if dst.is_file() and _same(src, dst):
+            src.unlink()
+            return []
+        return [str(src)]
+    if not dst.is_dir():
+        return [str(src)]
+    conflicts: list[str] = []
+    for child in sorted(src.iterdir()):
+        conflicts += _merge_move(child, dst / child.name)
+    if not conflicts:
+        src.rmdir()
+    return conflicts
+
+
+def trash_state(conn, item_id: str) -> dict[str, Any]:
+    """一篇在生命周期里的位置——四个入口（delete / finish_pending / restore / purge）和回收站页共用，只读。
+    phase: live（没屏蔽）/ deleting（pending）/ deleted（done、原位置干净）/ restoring（done、原位置是它自己的对象 = 恢复到一半）/
+    stray（done、原位置有删除后写进来的东西）/ purged（done、回收站目录没了）/ missing（没这篇）"""
+    tomb = conn.execute('SELECT * FROM tombstones WHERE item_id = ?', (item_id,)).fetchone()
+    if tomb is None:
+        return {'phase': 'live' if index_mod.get_object(conn, item_id) else 'missing'}
+    obj = storage.object_dir(tomb['source'], tomb['source_id'])
+    trash = _trash_path(tomb['trash_dir'])
+    out = {'tomb': tomb, 'obj': obj, 'trash': trash, 'has_record': (trash / 'restore.json').exists(),
+           'trash_exists': trash.exists(), 'obj_exists': obj.exists()}
+    if tomb['state'] == 'pending':
+        out['phase'] = 'deleting'
+    elif not trash.exists():
+        out['phase'] = 'purged' if not obj.exists() else 'stray'
+    elif obj.exists():
+        try:
+            mine = storage.read_json(obj / 'meta.json').get('item_id') == item_id
+        except (OSError, ValueError, AttributeError):
+            mine = False
+        out['phase'] = 'restoring' if mine else 'stray'
+    else:
+        out['phase'] = 'deleted'
+    return out
+
+
+def _leftovers(vault: Path, obj: Path, files: list[dict]) -> list[str]:
+    """删除算「做完」的唯一判据：源对象目录和源笔记都不在了。"""
+    left = [obj.relative_to(vault).as_posix()] if obj.exists() else []
+    return left + [f['original'] for f in files if (vault / f['original']).exists()]
 
 
 def delete_item(conn, item_id: str) -> dict[str, Any]:
@@ -98,7 +175,8 @@ def _delete_item(conn, item_id: str) -> dict[str, Any]:
               'deleted_at': pending['deleted_at'] if pending is not None else datetime.now(timezone.utc).isoformat()}
     if pending is None:
         index_mod.write_tombstone(conn, {**record, 'state': 'pending'})
-    _move_into_trash(vault, obj, trash, files, row['source'], row['source_id'])
+    _move_or_pending(vault, obj, trash, files, row['source'], row['source_id'])
+    _require_moved(vault, obj, files)   # 没挪干净不标 done（以前回收站有 object/ 就当挪完了）
     conn.execute('DELETE FROM objects WHERE item_id = ?', (item_id,))
     conn.execute("UPDATE tombstones SET state = 'done' WHERE item_id = ?", (item_id,))
     conn.commit()
@@ -120,15 +198,29 @@ def _move_into_trash(vault: Path, obj: Path, trash: Path, files: list[dict], sou
     """③：已经挪过的跳过（续删时用）。
     1202 隐藏布局：附件不在对象目录里（在可见的 _attachments/），对象进回收站后把它们收回 object/ 里，
     回收站里永远是自带附件的完整一份（恢复 / 切布局都不用管它在哪）。"""
+    conflicts: list[str] = []
     for file in files:
-        src, dst = vault / file['original'], trash / file['saved']
-        if src.exists() and not dst.exists():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(dst))
-    if obj.exists() and not (trash / 'object').exists():
-        shutil.move(str(obj), str(trash / 'object'))
+        conflicts += _merge_move(vault / file['original'], trash / file['saved'])
+    conflicts += _merge_move(obj, trash / 'object')   # 回收站已有半份 → 逐文件补齐，不再「有 object/ 就跳过」
     if source and source_id and (trash / 'object').exists():
         storage.export_attachments(source, source_id, trash / 'object', vault=vault)
+    if conflicts:
+        raise TrashConflict(f'原位置和回收站各有一份内容不同的文件（{len(conflicts)} 个），两份都保留；这篇保持屏蔽，等你处理')
+
+
+def _move_or_pending(vault, obj, trash, files, source, source_id) -> None:
+    """屏蔽已写（删除意图已接受）之后挪文件；被占用 = 待完成，不是失败、也不是已删。"""
+    from .errtext import errtext
+    try:
+        _move_into_trash(vault, obj, trash, files, source, source_id)
+    except PermissionError as exc:
+        raise TrashIncomplete(f'文件被占用（{errtext(exc)[:80]}），已屏蔽、不会再同步回来；占用解除后再点删除或打开回收站即可完成') from exc
+
+
+def _require_moved(vault: Path, obj: Path, files: list[dict]) -> None:
+    left = _leftovers(vault, obj, files)
+    if left:
+        raise TrashIncomplete(f'还有 {len(left)} 处没挪进回收站（可能被占用），已屏蔽、下次接着删')
 
 
 def _finish_without_row(conn, tomb: dict) -> dict[str, Any]:
@@ -136,8 +228,9 @@ def _finish_without_row(conn, tomb: dict) -> dict[str, Any]:
     vault = storage.vault_root()
     trash = _trash_path(tomb['trash_dir'])
     saved = storage.read_json(trash / 'restore.json') if (trash / 'restore.json').exists() else {'files': []}
-    _move_into_trash(vault, storage.object_dir(tomb['source'], tomb['source_id']), trash, saved['files'],
-                     tomb['source'], tomb['source_id'])
+    obj = storage.object_dir(tomb['source'], tomb['source_id'])
+    _move_or_pending(vault, obj, trash, saved['files'], tomb['source'], tomb['source_id'])
+    _require_moved(vault, obj, saved['files'])
     index_mod.write_tombstone(conn, {**tomb, 'state': 'done'})
     from . import problems
     problems.resolve_item(tomb['item_id'])
@@ -152,6 +245,12 @@ def finish_pending(conn, skip=()) -> list[dict]:
 
 
 def restore_item(conn, item_id: str) -> dict:
+    # 恢复也拿单篇锁（以前只有删除拿）：和后台写回、删除互斥
+    with storage.file_lock(storage.obj_lock_name(item_id), wait_s=30, owner="restore"):
+        return _restore_item(conn, item_id)
+
+
+def _restore_item(conn, item_id: str) -> dict:
     row = conn.execute('SELECT * FROM tombstones WHERE item_id = ?', (item_id,)).fetchone()
     if not row:
         return {'item_id': item_id, 'status': 'missing'}
@@ -159,21 +258,30 @@ def restore_item(conn, item_id: str) -> dict:
         delete_item(conn, item_id)  # 删到一半崩了：先把删除做完，文件全在回收站里再整份挪回去
         row = conn.execute('SELECT * FROM tombstones WHERE item_id = ?', (item_id,)).fetchone()
     trash = _trash_path(row['trash_dir'])
-    if not (trash / 'restore.json').exists():
+    if not trash.exists():
         return {'item_id': item_id, 'status': 'purged', 'error': '文件已彻底删除，无法恢复'}
+    if not (trash / 'restore.json').exists():
+        # 回收站目录还在、只是恢复记录没了——不能说「已彻底删除」
+        return {'item_id': item_id, 'status': 'failed', 'code': '',
+                'error': '恢复记录缺失（文件还在回收站里），没有恢复；请别点彻底删除，等修复'}
     snapshot = storage.read_json(trash / 'restore.json')
     vault = storage.vault_root()
-    obj = storage.object_dir(row['source'], row['source_id'])
+    st = trash_state(conn, item_id)
+    if st['phase'] == 'stray':
+        raise TrashConflict('原位置有这篇删除之后写进来的文件，和回收站那份不是同一轮；两份都保留，未恢复')
+    obj = st['obj']
     targets = [vault / f['original'] for f in snapshot['files']]
-    if obj.exists() or any(p.exists() for p in targets):
-        raise FileExistsError('原位置已有文件，未覆盖；请先处理重名文件')
-    if (trash / 'object').exists():
-        obj.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(trash / 'object'), str(obj))
+    # 可续做——原位置已经是它自己（上次恢复到一半）就逐文件补齐；笔记同内容算已挪，内容不同才是真冲突
+    conflicts = _merge_move(trash / 'object', obj)
+    if not (obj / 'meta.json').is_file():
+        raise TrashIncomplete('缺少存档元数据，未恢复，仍保留回收站记录')
     storage.import_attachments(row['source'], row['source_id'], obj, vault=vault)   # 1202：隐藏布局下附件回到 _attachments/
     for file, target in zip(snapshot['files'], targets):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(trash / file['saved']), str(target))
+        conflicts += _merge_move(trash / file['saved'], target)
+        if not target.is_file():
+            raise TrashIncomplete('回收站中的笔记缺失，未完成恢复')
+    if conflicts:
+        raise TrashConflict(f'原位置已有内容不同的同名文件（{len(conflicts)} 个），两份都保留；这篇还在回收站，处理后再点恢复')
     for table in ('objects', 'sources', 'relations'):
         for record in snapshot['tables'][table]:
             record = {k: v for k, v in record.items() if k != 'id'}
@@ -194,17 +302,22 @@ def restore_item(conn, item_id: str) -> dict:
 
 
 def purge_item(conn, item_id: str) -> dict:
-    row = conn.execute('SELECT * FROM tombstones WHERE item_id = ?', (item_id,)).fetchone()
-    if not row:
-        return {'item_id': item_id, 'status': 'missing'}
-    if row['state'] == 'pending':
-        # 删到一半（对象目录还在 _archive）：先把删除做完再删回收站，不然对象留在原处，下次续删又冒回回收站（复审 tomb#2）。
-        # 还是挪不动就抛，如实报「没删掉」
-        delete_item(conn, item_id)
+    with storage.file_lock(storage.obj_lock_name(item_id), wait_s=30, owner="purge"):
         row = conn.execute('SELECT * FROM tombstones WHERE item_id = ?', (item_id,)).fetchone()
-    trash = _trash_path(row['trash_dir'])
-    if trash.exists():
-        shutil.rmtree(trash)
+        if not row:
+            return {'item_id': item_id, 'status': 'missing'}
+        if row['state'] == 'pending':
+            # 删到一半（对象目录还在 _archive）：先把删除做完再删回收站，不然对象留在原处，下次续删又冒回回收站（复审 tomb#2）。
+            # 还是挪不动就抛，如实报「没删掉」
+            delete_item(conn, item_id)
+        st = trash_state(conn, item_id)
+        if st['phase'] in ('restoring', 'stray'):
+            # 原位置还有这篇的东西——不报 purged（不提前声称物理删除完成）
+            why = '这篇恢复到一半（原位置已有它），请先点恢复' if st['phase'] == 'restoring' else \
+                  '原位置还有这篇删除后写进来的文件，没有删；请先处理'
+            return {'item_id': item_id, 'status': 'failed', 'code': '', 'error': why}
+        if st['trash_exists']:
+            shutil.rmtree(st['trash'])
     return {'item_id': item_id, 'status': 'purged'}
 
 
@@ -237,6 +350,7 @@ def publish_trash(vault=None):
             item['cover'] = storage.rel_in_layout(item['cover'], vault)
         item['restorable'] = (vault / item['trash_dir'] / 'restore.json').exists()
         item['has_files'] = (vault / item['trash_dir']).exists()
+        item['record_missing'] = item['has_files'] and not item['restorable']   # 页面别只剩「彻底删除」
     from .catalog import _write_if_changed  # 1023：内容没变不写，不让 Dataview 重画
     _write_if_changed(storage.archive_root(vault) / 'trash-data.json', json.dumps({'items': items}, ensure_ascii=False, indent=2) + '\n')
     script = (Path(__file__).parent / 'assets/trash-view.js').read_text(encoding='utf-8')
@@ -264,6 +378,9 @@ def _one(action, conn, item_id: str) -> dict[str, Any]:
             reason = '文件被占用或没有权限：' + reason
         elif isinstance(exc, storage.LockBusy):
             reason = '这篇正在被别的任务写入，稍后再试'       # 锁名 / 持有者是内部 id，不给用户看
+        elif isinstance(exc, (TrashIncomplete, TrashConflict)):
+            return {'item_id': item_id, 'status': 'pending' if isinstance(exc, TrashIncomplete) else 'conflict',
+                    'code': '', 'error': reason}   # 如实报「待完成 / 冲突」，不是 deleted
         # 用户自己点的操作：原因当场给用户看，不进问题记录，故障码留空
         return {'item_id': item_id, 'status': 'failed', 'code': '', 'error': reason}
 

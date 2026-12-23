@@ -153,7 +153,11 @@ def reason_text(cap: str, entry: dict[str, Any]) -> str:
     from . import providers
     label = providers.LABEL.get(cap, cap)
     cause, fix = CAUSE.get(entry.get("code") or "", ("接口调用失败", "看原因处理"))
+    if "命令行的登录过期" in str(entry.get("detail") or ""):   # 1223：命令行模型掉登录也记 AUTH_FAILED，但不是 key 的事
+        cause, fix = "本机命令行没登录或登录过期", "在终端里重新登录那个命令行，再点「现在修」"
     where = f"{label}（{entry.get('provider') or '接口'} {entry.get('model') or ''}".rstrip()
+    if entry.get("entry"):
+        where += f"，问收藏「{entry['entry']}」"
     if entry.get("key_hint"):
         where += f"，{entry['key_hint']}"
     where += "）"
@@ -175,7 +179,7 @@ def record(cap: str, result: dict[str, Any], *, item_id: str | None = None, cfg:
 
     switched_to：主接口这次失败、但已换用备用补上了（1016）——不算「影响的篇」，原因里写「已换用 X」。"""
     try:
-        from . import problems, providers
+        from . import problems, providers, pricing
         step = STEP_OF_CAP.get(cap)
         code = str(result.get("code") or "TRANSIENT.SERVICE_BUSY")
         if not step:
@@ -202,6 +206,9 @@ def record(cap: str, result: dict[str, Any], *, item_id: str | None = None, cfg:
             "provider": provider_name(cfg), "model": str((cfg or {}).get("model") or ""),
             "key_hint": providers.key_hint(cfg) if cfg else "",
         })
+        if cfg:
+            entry["provider_id"] = "cli" if cfg.get("mode") == "cli" else pricing.provider_of(cfg.get("endpoint"), cfg.get("model"))
+            entry["entry"] = cfg.get("_askEntry", "")
         entry["estimate"] = catchup_estimate(cap, len(items))
         data[cap] = entry
         _save(data)
@@ -241,7 +248,7 @@ def status() -> dict[str, Any]:
     out = {}
     for cap, e in _load().items():
         out[cap] = {**{k: e.get(k) for k in ("code", "since", "last_at", "count", "provider", "model", "key_hint",
-                                                 "estimate", "detail", "http_status", "switched_to")}, "items": len(e.get("items") or [])}
+                                                 "estimate", "detail", "http_status", "switched_to", "provider_id", "entry")}, "items": len(e.get("items") or [])}
     return out
 
 

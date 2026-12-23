@@ -6,6 +6,9 @@
 #   `pip install --require-hashes -r requirements.lock` 就是「可复现 + 防篡改」）→ SHA256SUMS → 一起发成 GitHub Release。
 # 怎么用：三处版本号改成一样（版本以 pyproject.toml 为准，tests/test_guards.py::test_version_single_source 守着），
 #   合进 main 后 `git tag v0.2.1 && git push origin v0.2.1`；也可以在 Actions 页手动跑（填版本号，标签由 action 新建在本次提交上）。
+# 三条路（1223 #6）：① 手动跑、不勾 publish（默认）= 只出候选包：构建 + 回填哈希重编插件 + 核对文件，传成 Actions artifact，
+#   不建标签、不发 Release；② 手动跑并勾上 publish = 正式发；③ 推 `v*` 标签 = 正式发（和以前一样）。
+#   候选包要登录 GitHub 才能下，不能当匿名安装源：插件里回填的下载地址指向正式 Release，正式发之前装不上。
 # 不做什么：不发 PyPI（公开仓库，先只发 GitHub Release）；不跑测试（test.yml 已经在每次 push / PR 跑）；不碰读取组件的 Release。
 name: python-release
 
@@ -17,18 +20,36 @@ on:
       version:
         description: "版本号（如 0.2.1；要和 pyproject.toml / manifest.json 一致，产出标签 v<版本>）"
         required: true
+      publish:
+        description: "正式发布（建标签 + 发 Release）。不勾 = 只构建候选包，传成 Actions artifact"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   release:
-    name: 打 wheel / sdist / requirements.lock 并发 Release
+    name: 打 wheel / sdist / requirements.lock，正式模式发 Release
     runs-on: ubuntu-latest
     env:
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
+
+      # 推标签 = 正式发；手动跑只有勾了 publish 才发，默认只出候选包（见文件头「三条路」）
+      - name: 发布模式
+        id: mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.publish }}" = "true" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "模式：正式发布"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "模式：只构建候选包（不建标签、不发 Release）"
+          fi
 
       - uses: actions/setup-python@v5
         with:
@@ -145,18 +166,49 @@ jobs:
           set -euo pipefail
           whl="$(cd dist && ls *.whl)"
           sdist="$(cd dist && ls *.tar.gz)"
-          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.meta.outputs.tag }}"
+          tag="${{ steps.meta.outputs.tag }}"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag"
+          guide="https://github.com/${GITHUB_REPOSITORY}/blob/$tag/docs/WINDOWS-BETA-CHECKLIST.md"
+          # 1223 #8：开头先给普通 Windows 用户（三个插件文件 → 放哪 → 启用后下一步）；开发者命令放后面、标明系统。
+          # 含反斜杠的 Windows 路径一律用单引号 echo，免得 bash 吃掉反斜杠
           {
-            echo "link-brain ${{ steps.meta.outputs.version }}（Python 包；Obsidian 插件 link-brain-actions 同版本）。"
+            echo "link-brain ${{ steps.meta.outputs.version }}（Obsidian 插件 link-brain-actions + Python 后端，同一版本）。"
+            echo
+            echo "## 普通用户（Windows）：从这里开始"
+            echo
+            echo "不用装 Python、Git 或 Dataview。"
+            echo
+            echo "1. **选版本**：用 Releases 页里最新的 \`v<版本>\`（本页是 \`$tag\`）。\`reader-v*\` 开头的是读取组件，不用去那里下载。"
+            echo "2. **下载三个文件**：本页下方 Assets 里的 \`main.js\`、\`manifest.json\`、\`styles.css\`。三个必须来自同一个版本。"
+            echo '3. **放到这里**：`<你的库>\.obsidian\plugins\link-brain-actions\`（没有这个文件夹就新建，名字一字不差）。'
+            echo "4. **启用后**：Obsidian → 设置 → 第三方插件，启用 **Link Brain Actions**。设置页顶部「懒人安装」会自动开始装后端，没开始就点「开始安装」。基础程序装好后核对选项，点「继续安装」。"
+            echo
+            echo "每一步的说明和排障见本版的 [Windows 安装与排障指南]($guide)。这套装法还在 Beta，如果实际看到的和说明不一样，请提 issue。"
+            echo
+            echo "本页其余附件（\`.whl\`、\`.tar.gz\`、\`requirements.lock\`、\`SHA256SUMS\`）由插件自动下载并核对，不用手动下载；读取组件也是插件自动装。"
+            echo
+            echo "---"
+            echo
+            echo "## 开发者 / 命令行安装"
             echo
             echo "- wheel：\`$whl\`"
             echo "- sdist：\`$sdist\`"
             echo "- requirements.lock：全部依赖钉版本并带 sha256，\`pip install --require-hashes -r requirements.lock\` 后再装 wheel 就是可复现、防篡改的一套"
             echo "- SHA256SUMS：以上三个文件的校验和，\`sha256sum -c SHA256SUMS\`"
             echo
-            echo "装法："
+            echo "需要 Python 3.11+，先把 \`requirements.lock\` 下载到当前目录。"
+            echo
+            echo "Windows（PowerShell；不用激活虚拟环境，免得撞上脚本执行策略）："
+            echo '```powershell'
+            echo 'python -m venv .venv'
+            echo '.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.lock'
+            echo ".venv\\Scripts\\python.exe -m pip install --no-deps $base/$whl"
+            echo '.venv\Scripts\link-brain.exe version'
             echo '```'
-            echo "python -m venv .venv && . .venv/bin/activate   # Windows: .venv\\Scripts\\activate"
+            echo
+            echo "macOS / Linux（bash / zsh）："
+            echo '```bash'
+            echo 'python3 -m venv .venv && . .venv/bin/activate'
             echo "pip install --require-hashes -r requirements.lock"
             echo "pip install --no-deps $base/$whl"
             echo "link-brain version"
@@ -166,7 +218,54 @@ jobs:
           } > dist/notes.md
           cat dist/notes.md
 
+      # 两种模式都核：wheel / sdist 各一个，锁、校验和、说明在，SHA256SUMS 对得上，插件三件套是上一步重编出来的那份
+      #（main.js 里带着当次 wheel / lock 的 sha256，那一步已核；这里再确认三件都在、不是空文件）
+      - name: 核对产物齐全
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          whl=(dist/*.whl); sdist=(dist/*.tar.gz)
+          [ "${#whl[@]}" -eq 1 ] || { echo "::error::dist/ 里 wheel 应恰好 1 个，实际 ${#whl[@]} 个"; exit 1; }
+          [ "${#sdist[@]}" -eq 1 ] || { echo "::error::dist/ 里 sdist 应恰好 1 个，实际 ${#sdist[@]} 个"; exit 1; }
+          for f in dist/requirements.lock dist/SHA256SUMS dist/notes.md \
+                   dist-plugin/main.js dist-plugin/manifest.json dist-plugin/styles.css; do
+            [ -s "$f" ] || { echo "::error::缺文件或为空：$f"; exit 1; }
+          done
+          (cd dist && sha256sum -c SHA256SUMS)
+          echo "产物齐全：${whl[0]##*/} · ${sdist[0]##*/} · requirements.lock · SHA256SUMS · 插件三件套 · notes.md"
+
+      - name: 上传候选包（Actions artifact，不是 Release）
+        if: steps.mode.outputs.publish != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: link-brain-candidate-${{ steps.meta.outputs.version }}
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/requirements.lock
+            dist/SHA256SUMS
+            dist/notes.md
+            dist-plugin/main.js
+            dist-plugin/manifest.json
+            dist-plugin/styles.css
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 候选包摘要
+        if: steps.mode.outputs.publish != 'true'
+        shell: bash
+        run: |
+          {
+            echo "### link-brain 候选包 ${{ steps.meta.outputs.version }}（未发布）"
+            echo
+            echo "- 没建标签、没发 Release；文件在本次运行的 artifact \`link-brain-candidate-${{ steps.meta.outputs.version }}\`（保留 14 天，要登录 GitHub 才能下）"
+            echo "- 插件 main.js 里回填的 wheel / lock 地址指向 \`v${{ steps.meta.outputs.version }}\` 的正式 Release：正式发之前，插件的「一次装完」下不到后端"
+            echo "- 核过：wheel / sdist 各 1 个，requirements.lock、SHA256SUMS、notes.md、插件三件套都在，SHA256SUMS 对得上，main.js 含当次哈希"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: 发 Release
+        if: steps.mode.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}

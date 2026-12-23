@@ -622,2969 +622,6 @@ var require_archive_layout = __commonJS({
   }
 });
 
-// obsidian-plugins/link-brain-actions/remote-ui.js
-var require_remote_ui = __commonJS({
-  "obsidian-plugins/link-brain-actions/remote-ui.js"(exports2, module2) {
-    "use strict";
-    var archiveLayout = require_archive_layout();
-    var REMOTE_DEFAULTS = { "enabled": false, "domain": "", "port": 18071, "folders": ["@xhs"] };
-    var XHS = "@xhs";
-    var XHS_LABEL = "收藏库（小红书 · B 站）";
-    var DOMAIN_RE = /^https:\/\/([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
-    var DOCS_URL = "https://github.com/CyberMist123/link-brain/blob/main/docs/remote-access.md";
-    var CLIENTS = [
-      ["claude-code", "Claude Code", "local"],
-      ["claude-desktop", "Claude Desktop", "local"],
-      ["claude-ai", "claude.ai", "web"],
-      ["chatgpt", "ChatGPT", "web"],
-      ["other", "其他 AI 软件", "other"]
-    ];
-    var WEB_STEPS = {
-      "claude-ai": [
-        "claude.ai（网页 / 手机 App）：设置 → Connectors → Add custom connector，名字填 LWA，URL 粘「连接地址」，点 Add。",
-        "点 Connect，会打开这台电脑上的授权页：粘贴口令 →「允许连接」，自动跳回就连上了。",
-        "聊天里在工具菜单打开 LWA，说「在我的收藏里搜……」试一句。"
-      ],
-      chatgpt: [
-        "ChatGPT：设置 → Apps & Connectors → Advanced settings，打开 Developer mode。",
-        "回到 Apps & Connectors → Create：名字 LWA，MCP Server URL（服务器地址那一格）粘「连接地址」；Authentication 选会弹授权页的那一项（不是 No authentication），勾「我信任这个应用」，Create。",
-        "弹出授权页：粘贴口令 →「允许连接」。新对话里在 + → 更多 选上 LWA 再提问。"
-      ]
-    };
-    function webGuideText(url) {
-      const list = (a) => a.map((x, k) => `${k + 1}. ${x}`).join("\n");
-      return [
-        "LWA 收藏库（MCP，只读：能搜、能读、能看图，不能改也不能删）",
-        "连接地址：" + (url || "还没填网址——先在 LWA 设置「CLI 与外接 MCP → 网页端」里填"),
-        "",
-        ...CLIENTS.filter((c) => c[2] === "web").flatMap(([id, name]) => [name + "：", list(WEB_STEPS[id]), ""]),
-        "用的时候说「在我的收藏里搜……」。"
-      ].join("\n");
-    }
-    function normalizeRemote(raw) {
-      const out = JSON.parse(JSON.stringify(REMOTE_DEFAULTS));
-      if (!raw || typeof raw !== "object") return out;
-      out.enabled = raw.enabled === true;
-      if (typeof raw.domain === "string") out.domain = raw.domain;
-      const port = parseInt(raw.port, 10);
-      if (port >= 1024 && port <= 65535) out.port = port;
-      if (Array.isArray(raw.folders)) out.folders = [...new Set(raw.folders.filter((f) => typeof f === "string" && f.trim()).map((f) => f.trim()))];
-      return out;
-    }
-    function cleanDomain(text) {
-      const t = String(text || "").trim().replace(/\/+$/, "").toLowerCase();
-      if (!t) return "";
-      return DOMAIN_RE.test(t) ? t : null;
-    }
-    function isExternal(f) {
-      return /^[A-Za-z]:[\\/]/.test(f) || f.startsWith("\\\\") || process.platform !== "win32" && f.startsWith("/");
-    }
-    function fmtTime(ts) {
-      return ts ? String(ts).replace("T", " ").slice(5, 16) : "";
-    }
-    var ACCESS_TOOL = {
-      search: "搜索",
-      read: "读",
-      image: "看原图",
-      files: "浏览文件夹",
-      topics: "星标主题",
-      selections: "暗号",
-      recent: "最近收藏",
-      history: "搜索历史",
-      ask: "问收藏",
-      read_asset: "看原图",
-      list: "列目录",
-      mcp: "连接",
-      http: "请求",
-      "oauth.register": "注册客户端",
-      "oauth.approve": "授权",
-      "oauth.token": "换令牌"
-    };
-    var ACCESS_CODE = {
-      BAD_TOKEN: "令牌无效或已撤销",
-      BAD_PASSPHRASE: "口令不对",
-      LOCKED: "口令错太多次，暂时锁定",
-      BAD_HOST: "地址没登记",
-      BAD_ORIGIN: "来自别的网页",
-      RATE_LIMITED: "太频繁",
-      NOT_SHARED: "不在开放的文件夹里",
-      FORBIDDEN: "禁止读取",
-      INVALID_PATH: "路径不合法",
-      NOT_FOUND: "没有这个文件",
-      NOT_TEXT: "不是文本文件",
-      BAD_PKCE: "PKCE 校验没过",
-      NOT_OPEN: "收藏库没开放",
-      DISABLED: "这个功能没开",
-      UNKNOWN_TOOL: "没有这个工具"
-    };
-    function accessLine(r) {
-      const what = ACCESS_TOOL[r.tool] || r.tool || "";
-      const res = r.status === "ok" ? "成功" : (r.status === "denied" ? "拒绝" : "出错") + (r.code ? "（" + (ACCESS_CODE[r.code] || r.code) + "）" : "");
-      return [fmtTime(r.ts), r.client || "未授权", what, r.path || "", res].filter(Boolean).join(" · ");
-    }
-    function vaultRelative(folderPath, lbRoot) {
-      const p = String(folderPath || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-      const root = String(lbRoot || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-      if (!p) return null;
-      if (!root) return p;
-      if (p === root) return null;
-      return p.startsWith(root + "/") ? p.slice(root.length + 1) : null;
-    }
-    module2.exports = function remoteUI(obsidian2, plugin) {
-      const { Setting: Setting2, Notice: Notice3, Modal: Modal2, FuzzySuggestModal, TFolder } = obsidian2;
-      const run = (args, opts = {}) => plugin.runPy(["-m", "link_brain", "remote", ...args], { label: "远程 MCP", fallback: "远程 MCP 命令没有结果", ...opts });
-      const settingsArgs = () => {
-        try {
-          return ["--settings", require("path").join(plugin.app.vault.adapter.getBasePath(), plugin.manifest.dir, "data.json")];
-        } catch {
-          return [];
-        }
-      };
-      const s = () => plugin.settings.remote;
-      let fresh = false;
-      async function syncFromDisk() {
-        let raw = null;
-        try {
-          raw = await plugin.loadData();
-        } catch {
-          raw = null;
-        }
-        plugin.settings.remote = normalizeRemote(raw && raw.remote);
-        return plugin.settings.remote;
-      }
-      async function saveRemote(mutate) {
-        const r = await syncFromDisk();
-        mutate(r);
-        fresh = true;
-        try {
-          await plugin.saveSettings();
-        } finally {
-          fresh = false;
-        }
-        return r;
-      }
-      const copy = async (text, what) => {
-        await navigator.clipboard.writeText(text);
-        new Notice3("已复制" + what);
-      };
-      async function act(args, failPrefix, opts = {}) {
-        try {
-          const { json } = await run(args, opts);
-          if (json && json.ok) return json;
-          new Notice3(failPrefix + "：" + (json && json.message || "没有原因"), 1e4);
-          return json || { ok: false };
-        } catch (e) {
-          new Notice3(failPrefix + "：" + e.message, 1e4);
-          return { ok: false, message: e.message };
-        }
-      }
-      async function connectCmd(args, failPrefix) {
-        try {
-          const { json } = await plugin.runPy(["-m", "link_brain", "connect", ...args], { label: "连接 AI", fallback: "连接命令没有结果", timeoutMs: 12e4, okCodes: [0, 1] });
-          if (json && !json.ok && failPrefix) new Notice3(failPrefix + "：" + (json.message || "没有原因"), 1e4);
-          return json || { ok: false, message: "没有结果" };
-        } catch (e) {
-          if (failPrefix) new Notice3(failPrefix + "：" + e.message, 1e4);
-          return { ok: false, message: e.message };
-        }
-      }
-      class TextModal extends Modal2 {
-        constructor(title, build) {
-          super(plugin.app);
-          this.title = title;
-          this.build = build;
-        }
-        onOpen() {
-          this.contentEl.empty();
-          this.contentEl.createEl("h3", { text: this.title });
-          this.build(this.contentEl, this);
-        }
-        onClose() {
-          this.contentEl.empty();
-        }
-      }
-      function passphraseModal(done) {
-        new TextModal("设一个口令", (el, modal) => {
-          el.createEl("p", { cls: "setting-item-description", text: "网页版 AI 第一次连接时，授权页会让你输这个口令。至少 8 个字。" });
-          el.createEl("p", { cls: "setting-item-description", text: "口令只加密存在这台电脑上，不进插件设置。改口令不影响已经连上的；想让某个重新授权，在「已经连上的网页版」里断开它。" });
-          const a = el.createEl("input", { type: "password", attr: { placeholder: "新口令", autocomplete: "new-password" } });
-          const b = el.createEl("input", { type: "password", attr: { placeholder: "再输一次", autocomplete: "new-password" } });
-          for (const i of [a, b]) {
-            i.style.width = "100%";
-            i.style.marginBottom = "8px";
-          }
-          const msg = el.createEl("p", { cls: "setting-item-description" });
-          new Setting2(el).addButton((btn) => btn.setButtonText("保存口令").setCta().onClick(async () => {
-            if (a.value.length < 8) {
-              msg.setText("至少 8 个字符");
-              return;
-            }
-            if (a.value !== b.value) {
-              msg.setText("两次输的不一样");
-              return;
-            }
-            btn.setDisabled(true);
-            const r = await act(["passphrase"], "口令没保存上", { input: JSON.stringify({ passphrase: a.value }) });
-            a.value = "";
-            b.value = "";
-            if (r.ok) {
-              new Notice3(r.message || "口令已保存");
-              modal.close();
-              done && done();
-            } else {
-              msg.setText(r.message || "没保存上");
-              btn.setDisabled(false);
-            }
-          }));
-        }).open();
-      }
-      async function confirmModal(title, text, okText, onOk) {
-        if (await plugin.confirm({ title, body: text, ok: okText, danger: true })) await onOk();
-      }
-      async function pickFolder() {
-        try {
-          const electron = require("electron");
-          const remote = electron.remote || (() => {
-            try {
-              return require("@electron/remote");
-            } catch {
-              return null;
-            }
-          })();
-          if (remote && remote.dialog) {
-            const r = await remote.dialog.showOpenDialog({ properties: ["openDirectory"] });
-            return r && !r.canceled && r.filePaths && r.filePaths[0] ? r.filePaths[0] : null;
-          }
-        } catch (e) {
-          if (e && e.code !== "MODULE_NOT_FOUND") console.warn("[lb] Electron 文件夹对话框不可用", e);
-        }
-        try {
-          const { json } = await plugin.runPy(
-            ["-m", "link_brain", "pick-folder", "--title", "选一个要开放给 AI 的文件夹"],
-            { label: "选文件夹", fallback: "选文件夹的对话框没弹出来", timeoutMs: 15 * 6e4, okCodes: [0, 1] }
-          );
-          if (json && json.ok) return json.canceled ? "" : json.path || "";
-          new Notice3(json && json.message || "选文件夹的对话框没弹出来：请直接粘贴路径", 1e4);
-        } catch (e) {
-          new Notice3("选文件夹的对话框没弹出来：" + e.message + "。请直接粘贴路径", 1e4);
-        }
-        return null;
-      }
-      function pickVaultFolder() {
-        return new Promise((resolve) => {
-          const all = (plugin.app.vault.getAllLoadedFiles ? plugin.app.vault.getAllLoadedFiles() : []).filter((f) => (TFolder ? f instanceof TFolder : Array.isArray(f.children)) && f.path && !f.path.split("/").some((seg) => seg.startsWith(".")));
-          const items = all.map((f) => ({ path: f.path, rel: vaultRelative(f.path, plugin.lbRoot || "") })).filter((x) => x.rel && !archiveLayout.isInternalTop(x.rel.split("/", 1)[0]));
-          if (!FuzzySuggestModal) {
-            resolve(null);
-            return;
-          }
-          let chosen = null;
-          class FolderModal extends FuzzySuggestModal {
-            getItems() {
-              return items;
-            }
-            getItemText(item) {
-              return item.rel;
-            }
-            onChooseItem(item) {
-              chosen = item.rel;
-            }
-            onClose() {
-              setTimeout(() => resolve(chosen), 0);
-            }
-          }
-          const m = new FolderModal(plugin.app);
-          try {
-            m.setPlaceholder("搜库里的文件夹（回车开放给 AI）");
-          } catch {
-          }
-          m.open();
-        });
-      }
-      async function addFolder(raw, after) {
-        const p = String(raw || "").trim().replace(/[\\/]+$/, "");
-        if (!p) return false;
-        if (isExternal(p)) {
-          const chk = await act(["folders", "--check", p], "不能开放");
-          if (!chk.ok) return false;
-        } else if (/^[A-Za-z]:/.test(p) || p.startsWith("..")) {
-          new Notice3("库内文件夹用「从库内选…」，库外的要完整路径（比如 D:\\笔记）", 8e3);
-          return false;
-        }
-        await saveRemote((x) => {
-          if (!x.folders.includes(p)) x.folders.push(p);
-        });
-        new Notice3("已开放「" + p + "」" + (s().enabled ? "，几秒内生效" : ""));
-        after && after();
-        return true;
-      }
-      function showToken(token) {
-        new TextModal("新的访问令牌", (el, modal) => {
-          el.createEl("p", { text: "只显示这一次，关掉就看不到了：现在复制，填进那个软件的「访问令牌」一格（有的软件叫 Authorization 请求头：Bearer <令牌>）。" });
-          const code = el.createEl("code", { text: token });
-          code.style.cssText = "display:block;word-break:break-all;user-select:all;padding:8px;";
-          new Setting2(el).addButton((b) => b.setButtonText("复制").setCta().onClick(() => copy(token, "访问令牌"))).addButton((b) => b.setButtonText("关闭").onClick(() => modal.close()));
-        }).open();
-      }
-      function showManual(command) {
-        new TextModal("这台电脑要手动启动远程访问", (el, modal) => {
-          el.createEl("p", { text: "这台电脑不是 Windows，没法自动在后台常驻。开关已经打开；请在终端里运行下面这条命令（想开机自动运行，把它加进系统的开机启动项）：" });
-          const code = el.createEl("code", { text: command });
-          code.style.cssText = "display:block;word-break:break-all;user-select:all;padding:8px;";
-          new Setting2(el).addButton((b) => b.setButtonText("复制").setCta().onClick(() => copy(command, "命令"))).addButton((b) => b.setButtonText("关闭").onClick(() => modal.close()));
-        }).open();
-      }
-      function xhsToggle(row, tab = null) {
-        if (tab && typeof tab.help === "function") tab.help(row, ".obsidian、隐藏文件夹、插件设置、密钥、数据库和日志永远不开放，开了也读不到。");
-        row.settingEl?.addClass?.("lb-xhs-open");
-        row.addToggle((t) => {
-          let reverting = false;
-          t.setValue((s().folders || []).includes(XHS)).onChange(async (v) => {
-            if (reverting) return;
-            try {
-              await saveRemote((x) => {
-                x.folders = v ? [.../* @__PURE__ */ new Set([...x.folders, XHS])] : x.folders.filter((f) => f !== XHS);
-              });
-            } catch (e) {
-              reverting = true;
-              try {
-                t.setValue(!v);
-              } catch {
-              } finally {
-                reverting = false;
-              }
-              new Notice3("没保存上，开关已拨回原来的位置：" + e.message, 8e3);
-              return;
-            }
-            new Notice3((v ? "已开放" : "已不再开放") + "收藏库" + (s().enabled ? "，几秒内生效" : ""));
-          });
-        });
-        return row;
-      }
-      async function setEnabled(v) {
-        await saveRemote((x) => {
-          x.enabled = v;
-        });
-        if (v) {
-          const res2 = await act(["enable", ...settingsArgs()], "没启用上");
-          if (res2.ok) {
-            new Notice3(res2.message || "已启用");
-            return true;
-          }
-          if (res2.code === "SKIPPED.NOT_CONFIGURED" && res2.command) {
-            showManual(res2.command);
-            return true;
-          }
-          await saveRemote((x) => {
-            x.enabled = false;
-          });
-          return false;
-        }
-        const res = await act(["disable"], "没停干净");
-        if (res.ok) new Notice3(res.message || "已停用");
-        return true;
-      }
-      function renderAdvancedInto(container, tab = null) {
-        if (!plugin.settings.remote) plugin.settings.remote = normalizeRemote(null);
-        const box = container.createDiv({ cls: "lb-remote-adv" });
-        const help = (row, text) => tab && typeof tab.help === "function" ? tab.help(row, text) : null;
-        const redraw = async () => {
-          await syncFromDisk();
-          box.empty();
-          draw();
-        };
-        const draw = () => {
-          const r = s();
-          const st = new Setting2(box).setName("远程访问的运行情况").setDesc("读取中…");
-          st.addExtraButton((b) => b.setIcon("refresh-cw").setTooltip("刷新").onClick(() => redraw()));
-          const portRow = new Setting2(box).setName("端口").setDesc("这台电脑上远程访问服务用的端口（1024–65535）。");
-          help(portRow, "你的隧道（Cloudflare / Tailscale）那头要指到同一个端口。");
-          portRow.addText((t) => {
-            t.setValue(String(r.port));
-            t.inputEl.addEventListener("change", async () => {
-              const p = parseInt(t.inputEl.value, 10);
-              if (!(p >= 1024 && p <= 65535)) {
-                new Notice3("端口要在 1024–65535 之间", 8e3);
-                t.setValue(String(r.port));
-                return;
-              }
-              if (p === r.port) return;
-              await saveRemote((x) => {
-                x.port = p;
-              });
-              if (s().enabled) {
-                const res = await act(["restart"], "端口已保存，但服务没重启上");
-                if (res.ok) new Notice3("端口已改成 " + p + "，服务已重启（隧道那头也要跟着改）");
-              } else new Notice3("端口已保存");
-              redraw();
-            });
-          });
-          const tokSet = new Setting2(box).setName("访问令牌（给不支持口令的软件）").setDesc("有的软件不会弹授权页、只能填一串令牌：在这里生成一个给它。");
-          help(tokSet, "放进那个软件的「访问令牌」一格（有的软件叫 Authorization 请求头：Bearer <令牌>）。");
-          let label = "";
-          tokSet.addText((t) => t.setPlaceholder("备注（可选）").onChange((v) => label = v));
-          tokSet.addButton((b) => b.setButtonText("生成（只显示一次）").onClick(async () => {
-            b.setDisabled(true);
-            const res = await act(["token", "new", "--label", label || "访问令牌"], "没生成出来");
-            b.setDisabled(false);
-            if (res.ok && res.token) showToken(res.token);
-            redraw();
-          }));
-          const tokBox = box.createDiv();
-          const revoke = new Setting2(box).setName("全部断开").setDesc("所有连上的软件和访问令牌都会立刻失效；口令不变。");
-          revoke.addButton((b) => b.setButtonText("全部断开（都要重新授权）").setWarning().onClick(() => confirmModal(
-            "全部断开？",
-            "claude.ai / ChatGPT 等所有连上的软件、所有访问令牌马上失效，要重新授权才能再连。口令不变。",
-            "全部断开",
-            async () => {
-              const res = await act(["revoke-all"], "没断开");
-              if (res.ok) new Notice3(res.message || "已全部断开");
-              redraw();
-            }
-          )));
-          const taskLine = box.createEl("p", { cls: "setting-item-description" });
-          box.createDiv({ cls: "setting-item-name", text: "访问记录" }).style.marginTop = "12px";
-          const recent = box.createDiv({ cls: "setting-item-description lb-remote-recent" });
-          recent.setText("读取中…");
-          if (tab && typeof tab.addTestButton === "function") tab.addTestButton(box, "测一下本机的连接程序（MCP）", ["-m", "link_brain", "selftest", "mcp"]);
-          (async () => {
-            let j = null;
-            try {
-              ({ json: j } = await run(["status", ...settingsArgs()], { timeoutMs: 3e4, fallback: "读不到状态" }));
-            } catch (e) {
-              st.setDesc("");
-              if (typeof plugin.failBox === "function") plugin.failBox(st.descEl, "", e, () => redraw());
-              recent.setText("");
-              return;
-            }
-            if (!j) {
-              st.setDesc("");
-              if (typeof plugin.failBox === "function") plugin.failBox(st.descEl, "", new Error("后台没有返回"), () => redraw());
-              recent.setText("");
-              return;
-            }
-            st.setDesc((j.state === "running" ? "● 开着：" : j.state === "error" ? "✗ 出了问题：" : "○ 没开：") + (j.message || j.state));
-            const t = j.task || {};
-            taskLine.setText("后台服务：计划任务 " + (t.name || "LwaMcp") + (t.registered ? "（" + (t.state || "已注册") + (t.last_run ? "，上次启动 " + fmtTime(t.last_run) : "") + "）" : t.supported === false ? "（不是 Windows：要手动启动）" : "（还没注册）") + " · 设置文件 " + (j.settings_path || ""));
-            for (const p of (j.auth || {}).personal || []) new Setting2(tokBox).setName("　" + (p.label || "访问令牌")).setDesc("生成于 " + fmtTime(p.created) + (p.last_used ? " · 最近用过 " + fmtTime(p.last_used) : " · 还没用过")).addButton((b) => b.setButtonText("作废").onClick(async () => {
-              const res = await act(["token", "revoke", p.id], "没作废");
-              if (res.ok) new Notice3("已作废「" + (p.label || "访问令牌") + "」");
-              redraw();
-            }));
-            recent.empty();
-            const rows = j.recent || [];
-            if (!rows.length) recent.setText("还没有访问记录。");
-            for (const row of rows.slice(0, 20)) recent.createDiv({ text: accessLine(row) });
-          })();
-        };
-        syncFromDisk().then(draw, draw);
-      }
-      return {
-        REMOTE_DEFAULTS,
-        normalizeRemote,
-        cleanDomain,
-        accessLine,
-        isExternal,
-        vaultRelative,
-        CLIENTS,
-        WEB_STEPS,
-        webGuideText,
-        pickFolder,
-        addFolder,
-        setEnabled,
-        // onload：data.json 里的 remote 段挂到 settings 上（mergeSettings 只认 DEFAULT_SETTINGS 的键，不挂会在下次保存时丢）
-        async attach() {
-          await syncFromDisk();
-        },
-        // 插件任何一次保存前调：remote 段以磁盘为准（除非这一页刚经 saveRemote 改过）
-        async beforeSave() {
-          if (!fresh) await syncFromDisk();
-        },
-        // —— 设置页⑤「CLI 与外接 MCP → 让其他 AI 读收藏」（1027 六组）——
-        // part：'web' = 「网页端」那张卡（远程访问开关 · 你的网址 · 连接地址 · 口令 · ChatGPT / claude.ai 几步 · 已经连上的）；
-        //       'folders' = 开放给 AI 的文件夹（skipXhs：小红书收藏库那一个开关设置页自己常露，这里只画其他的 + 再开放一个）。
-        // toggleHost（'web'）：远程访问的开关画在卡片标题右边（作者：开关在卡片上），状态一句在卡片里；关着时下面只有一句怎么用。
-        // 1027：旧的 'all' 整栏（勾选软件的小片 + 本机 Claude Code / Desktop 一键接上）删了——本机的在「电脑端」那张卡（connect status 认出的应用）。
-        renderConnect(container, redrawAll, tab = null, { part = "web", toggleHost = null, skipXhs = false } = {}) {
-          if (!plugin.settings.remote) plugin.settings.remote = normalizeRemote(null);
-          const box = container.createDiv({ cls: "lb-connect" });
-          const main = box.createDiv({ cls: "lb-connect-main" });
-          const typed = {};
-          const focusOf = (el) => {
-            try {
-              const ae = el.ownerDocument && el.ownerDocument.activeElement;
-              const key = ae && el.contains && el.contains(ae) && ae.getAttribute && ae.getAttribute("data-lb-key");
-              return key ? { key, a: ae.selectionStart, b: ae.selectionEnd } : null;
-            } catch {
-              return null;
-            }
-          };
-          const refocus = (el, keep) => {
-            if (!keep) return;
-            try {
-              const t = el.querySelector && el.querySelector('[data-lb-key="' + keep.key + '"]');
-              if (!t) return;
-              t.focus();
-              if (keep.a != null && t.setSelectionRange) t.setSelectionRange(keep.a, keep.b);
-            } catch {
-            }
-          };
-          let alive = true;
-          const redraw = async () => {
-            if (!alive) return;
-            await syncFromDisk();
-            if (!alive) return;
-            const keep = focusOf(main);
-            main.empty();
-            draw();
-            refocus(main, keep);
-          };
-          let status = null;
-          const help = (row, text) => tab && typeof tab.help === "function" ? tab.help(row, text) : null;
-          const linkBtn = (row, text, onClick, title = "") => row.addButton((b) => {
-            b.setButtonText(text).onClick(onClick);
-            b.buttonEl?.addClass?.("lb-link");
-            if (title) b.buttonEl?.setAttribute?.("aria-label", title);
-          });
-          const fail = (where, what, err, retry) => typeof plugin.failBox === "function" ? plugin.failBox(where, what, err, retry) : where.createEl("p", { cls: "lb-setup-error", text: (what ? what + "：" : "") + "这一块暂时读不到，点重试" });
-          const statusText = () => !status ? !s().enabled ? "○ 没开" : "读取中…" : status.unreadable ? "" : status.state === "running" ? "● 开着：" + (status.message || "在运行") : status.state === "error" ? "✗ 出了问题：" + (status.message || "") : "○ 没开";
-          const onToggle = async (t, v, say) => {
-            t.setDisabled?.(true);
-            say(v ? "正在打开（注册后台服务，十几秒）…" : "正在关…");
-            try {
-              await setEnabled(v);
-            } catch (e) {
-              new Notice3("没保存上，开关已拨回原来的位置：" + e.message, 8e3);
-            }
-            await loadStatus();
-            redraw();
-          };
-          let headToggle = null, quiet = false;
-          if (toggleHost && part === "web") {
-            const holder = toggleHost.createDiv({ cls: "lb-card-toggle" });
-            new Setting2(holder).addToggle((t) => {
-              headToggle = t;
-              t.setValue(!!s().enabled).onChange((v) => {
-                if (!quiet) onToggle(t, v, (x) => {
-                  if (main.lbState) main.lbState.setText(x);
-                });
-              });
-            });
-            holder.querySelector?.(".checkbox-container")?.setAttribute?.("aria-label", "远程访问（网页端）");
-          }
-          const draw = () => {
-            const box2 = main;
-            const r = s();
-            const url = r.domain ? r.domain + "/mcp" : "";
-            if (part === "folders") {
-              drawFolders(box2, r);
-              return;
-            }
-            const web = box2.createDiv({ cls: "lb-connect-web" });
-            if (headToggle) {
-              try {
-                headToggle.setDisabled?.(false);
-                if (headToggle.getValue && headToggle.getValue() !== !!r.enabled) {
-                  quiet = true;
-                  headToggle.setValue(!!r.enabled);
-                }
-              } catch {
-              } finally {
-                quiet = false;
-              }
-              const st = web.createDiv({ cls: "setting-item-description lb-remote-state lb-remote-svc", text: statusText() });
-              main.lbState = st;
-              if (status && status.unreadable) fail(st, "", new Error(status.error || ""), async () => {
-                status = null;
-                redraw();
-                await loadStatus();
-                redraw();
-              });
-              if (status && status.state === "error") st.addClass?.("mod-warning");
-              if (!r.enabled) {
-                web.createDiv({ cls: "setting-item-description", text: "打开右上角的开关，再填你的网址和口令；ChatGPT、claude.ai 网页版和手机 App 就能读收藏（只读）。" });
-                return;
-              }
-            } else {
-              const svc = new Setting2(web).setName("远程访问").setDesc(statusText());
-              svc.settingEl.addClass("lb-remote-svc");
-              help(svc, "网页版 AI 在外网，要经过你自己的网址，连到这台电脑上的一个小服务；关着 Obsidian 也照常能连。");
-              if (status && status.unreadable) fail(svc.descEl, "", new Error(status.error || ""), async () => {
-                status = null;
-                redraw();
-                await loadStatus();
-                redraw();
-              });
-              svc.addToggle((t) => t.setValue(r.enabled).onChange((v) => onToggle(t, v, (x) => svc.setDesc(x))));
-              if (status && status.state === "error") svc.descEl.addClass?.("mod-warning");
-            }
-            const dom = new Setting2(web).setName("你的网址").setDesc(r.domain ? "" : "填 https:// 开头的网址（只到域名，不带路径）。").addText((t) => {
-              t.setPlaceholder("https://lwa.example.com").setValue(typed.domain != null ? typed.domain : r.domain || "");
-              t.inputEl.style.width = "16em";
-              if (t.inputEl.setAttribute) t.inputEl.setAttribute("data-lb-key", "domain");
-              t.inputEl.addEventListener("input", () => {
-                typed.domain = t.inputEl.value;
-              });
-              t.inputEl.addEventListener("change", async () => {
-                const v = cleanDomain(t.inputEl.value);
-                if (v === null) {
-                  new Notice3("网址格式不对：只填 https://主机名，不带端口和路径", 8e3);
-                  return;
-                }
-                try {
-                  await saveRemote((x) => {
-                    x.domain = v;
-                  });
-                } catch (e) {
-                  new Notice3("没保存上，网址没改：" + e.message, 8e3);
-                  delete typed.domain;
-                  t.setValue(r.domain || "");
-                  return;
-                }
-                delete typed.domain;
-                new Notice3(v ? "网址已保存" + (r.enabled ? "，几秒内生效" : "") : "已清空网址：只有这台电脑自己能连");
-                redraw();
-              });
-            });
-            dom.settingEl.addClass("lb-remote-domain");
-            help(dom, "网页版 AI 通过这个网址连回这台电脑；它要指到这台电脑上的远程访问服务（端口在「更多」里）。");
-            if (r.domain) {
-              linkBtn(dom, "测一下外面能不能连上", async () => {
-                dom.setDesc("正在从外面绕一圈：网址 → 你的隧道 → 这台电脑…");
-                let j = null;
-                try {
-                  ({ json: j } = await run(["probe", ...settingsArgs()], { timeoutMs: 3e4, fallback: "测不了" }));
-                } catch (e) {
-                  j = { ok: false, message: e.message };
-                }
-                dom.setDesc((j && j.ok ? "✓ " : "✗ ") + (j && j.message || "没有结果"));
-              }, "从外网访问一次你的网址，看能不能连到这台电脑（只读，不改设置）");
-            }
-            const nd = web.createEl("details", { cls: "lb-remote-nodomain" });
-            nd.open = !r.domain;
-            nd.createEl("summary", { text: "还没有网址？" });
-            const ndb = nd.createDiv({ cls: "setting-item-description" });
-            ndb.createEl("p", { text: "① 已经有自己的域名：用 Cloudflare 免费建一条「隧道」（把外网的网址接到这台电脑上的一根管子），子域名指到 http://127.0.0.1:" + r.port + "，再把 https://子域名 填在上面。" });
-            ndb.createEl("p", { text: "② 没有域名：装 Tailscale，打开它的 Funnel，会给你一个固定的网址 https://<电脑名>.<你的名字>.ts.net，填在上面。" });
-            ndb.createEl("p", { text: "不推荐临时网址（trycloudflare 那种）：每次重启都会换，已经连上的都要重连。" });
-            const doc = new Setting2(ndb).setName("图文教程").setDesc("两条路一步一步怎么做，还有常见报错。");
-            linkBtn(doc, "打开教程", async () => {
-              const p = plugin.repoRoot ? require("path").join(plugin.repoRoot, "docs", "remote-access.md") : null;
-              let err = "no repo";
-              try {
-                err = p ? await require("electron").shell.openPath(p) : "no repo";
-              } catch (e) {
-                err = e.message;
-              }
-              if (err) window.open(DOCS_URL);
-            }, "打开本机的说明文档（打不开就去 GitHub 上看）");
-            const addr = new Setting2(web).setName("连接地址").setDesc(url || "先填上面的网址，这里才有地址可复制。");
-            addr.settingEl.addClass("lb-remote-addr");
-            addr.addButton((b) => b.setButtonText("复制").setDisabled(!url).onClick(() => copy(url, "连接地址")));
-            const auth = status && status.auth || {};
-            const pass = new Setting2(web).setName("口令").setDesc(!status || status.unreadable ? "读取中…" : auth.passphrase_set ? auth.passphrase_copyable ? "网页版第一次连接时，授权页会让你输它。" : "这个口令是旧版设的、取不回来：点「换一个新口令」重设一次，以后就能复制。" : "还没设：点「随机生成一个」最省事（生成就复制好了）。");
-            help(pass, "口令只加密存在这台电脑上；只在网页版第一次授权时用。");
-            pass.addButton((b) => b.setButtonText("复制口令").setDisabled(!(auth.passphrase_set && auth.passphrase_copyable)).onClick(async () => {
-              const j = await act(["passphrase", "--reveal"], "没取回口令");
-              if (j.ok && j.passphrase) await copy(j.passphrase, "口令");
-            }));
-            pass.addButton((b) => b.setButtonText(auth.passphrase_set ? "换一个新口令（旧的作废）" : "随机生成一个").onClick(async () => {
-              const go = async () => {
-                const j = await act(["passphrase", "--generate"], "没生成出来");
-                if (j.ok && j.passphrase) {
-                  await copy(j.passphrase, "新口令（已保存）");
-                  await loadStatus();
-                  redraw();
-                }
-              };
-              if (auth.passphrase_set) await confirmModal("换一个随机口令？", "旧口令马上作废（已经连上的不受影响）。新口令会自动复制到剪贴板。", "生成并复制", go);
-              else await go();
-            }));
-            pass.addButton((b) => b.setButtonText(auth.passphrase_set ? "自己改一个" : "自己设一个").onClick(() => passphraseModal(async () => {
-              await loadStatus();
-              redraw();
-            })));
-            const how = web.createEl("details", { cls: "lb-connect-howto setting-item-description", attr: { "data-section": "web-howto" } });
-            const hs = how.createEl("summary");
-            hs.createSpan({ text: "ChatGPT、claude.ai 怎么连" });
-            const cp = hs.createEl("button", { cls: "lb-link", text: "复制接入说明" });
-            cp.setAttribute("aria-label", "复制连接地址和接入步骤（不含口令）");
-            cp.onclick = (ev) => {
-              ev?.preventDefault?.();
-              ev?.stopPropagation?.();
-              copy(webGuideText(url), "接入说明");
-            };
-            for (const [id, name] of CLIENTS.filter((c) => c[2] === "web")) {
-              const one = how.createDiv({ attr: { "data-client": id } });
-              one.createEl("div", { cls: "setting-item-name", text: name + " 怎么连" });
-              const ol = one.createEl("ol");
-              for (const l of WEB_STEPS[id]) ol.createEl("li", { text: l });
-            }
-            const clients = auth.clients || [];
-            if (clients.length) {
-              web.createDiv({ cls: "setting-item-name lb-remote-sub", text: "已经连上的网页版" });
-              for (const c of clients) new Setting2(web).setName("　" + c.name).setDesc("连上于 " + fmtTime(c.connected_at) + (c.last_used ? " · 最近用过 " + fmtTime(c.last_used) : "")).addButton((b) => b.setButtonText("断开").onClick(() => confirmModal("断开「" + c.name + "」？", "它马上就连不上了，要重新授权才能再连。", "断开", async () => {
-                const res = await act(["client", "revoke", c.id], "没断开");
-                if (res.ok) new Notice3("已断开「" + c.name + "」");
-                await loadStatus();
-                redraw();
-              })));
-            }
-            for (const w of status && status.warnings || []) web.createDiv({ cls: "setting-item-description lb-remote-warn", text: "⚠ " + w });
-          };
-          const drawFolders = (box2, r) => {
-            if (!skipXhs) {
-              box2.createEl("p", { cls: "setting-item-description", text: "连上的 AI 能搜、能读这些文件夹里的笔记（含子文件夹）；改完几秒内生效。" });
-              xhsToggle(new Setting2(box2).setName(XHS_LABEL).setDesc("可见笔记，加上每篇的机读版、附件全文、批注（推荐开）。"), tab);
-            }
-            for (const f of r.folders.filter((f2) => f2 !== XHS)) {
-              const row = new Setting2(box2).setName(f).setDesc(isExternal(f) ? "这个库外面的文件夹（AI 看到的是 @ext/<文件夹名>/…）" : "这个库里的文件夹");
-              row.settingEl.addClass("lb-connect-folder");
-              row.addExtraButton((b) => b.setIcon("trash").setTooltip("不再开放").onClick(async () => {
-                await saveRemote((x) => {
-                  x.folders = x.folders.filter((y) => y !== f);
-                });
-                new Notice3("已不再开放「" + f + "」");
-                redraw();
-              }));
-            }
-            const pick = new Setting2(box2).setName("再开放一个文件夹").setDesc("库里的点「从库内选…」；库外的点「选本机文件夹…」。");
-            help(pick, "对话框弹不出来时，把文件夹路径粘到右边的框里点「添加」。");
-            pick.settingEl.addClass("lb-connect-pick");
-            let manual = null;
-            pick.addButton((b) => b.setButtonText("从库内选…").onClick(async () => {
-              const rel = await pickVaultFolder();
-              if (rel) await addFolder(rel, redraw);
-            }));
-            pick.addButton((b) => b.setButtonText("选本机文件夹…").onClick(async () => {
-              b.setDisabled(true);
-              try {
-                const p = await pickFolder();
-                if (p) await addFolder(p, redraw);
-                else if (p === null && manual) manual.inputEl.focus();
-              } finally {
-                b.setDisabled(false);
-              }
-            }));
-            pick.addText((t) => {
-              manual = t;
-              t.setPlaceholder("或粘贴路径：D:\\笔记\\读书");
-              if (typed.manual) t.setValue(typed.manual);
-              t.inputEl.style.width = "13em";
-              if (t.inputEl.setAttribute) t.inputEl.setAttribute("data-lb-key", "manual");
-              if (t.inputEl.addEventListener) t.inputEl.addEventListener("input", () => {
-                typed.manual = t.inputEl.value;
-              });
-            });
-            pick.addButton((b) => b.setButtonText("添加").onClick(() => addFolder(manual && manual.inputEl.value, () => {
-              delete typed.manual;
-              redraw();
-            })));
-          };
-          const loadStatus = async () => {
-            try {
-              const { json } = await run(["status", ...settingsArgs()], { timeoutMs: 3e4, fallback: "读不到状态" });
-              status = json || { unreadable: true, error: "后台没有返回" };
-            } catch (e) {
-              status = { unreadable: true, error: e.message };
-            }
-          };
-          syncFromDisk().then(() => {
-            if (!alive) return;
-            draw();
-            if (part === "folders" || headToggle && !s().enabled) return;
-            loadStatus().then(() => redraw());
-          }, () => draw());
-          return () => {
-            alive = false;
-          };
-        },
-        // 小红书收藏库那一个开关（设置页⑤常露「开放收藏库」也用它）：开 / 关只改 remote.folders 里的 @xhs，存失败拨回
-        xhsToggle(row, tab = null) {
-          return xhsToggle(row, tab);
-        },
-        // —— 「连接其他 AI」最下面的「高级」：端口 · 访问令牌 · 撤销全部 · 访问记录（也单独导出给单测）——
-        renderAdvanced(container, tab = null) {
-          renderAdvancedInto(container, tab);
-        }
-      };
-    };
-  }
-});
-
-// obsidian-plugins/link-brain-actions/bili-hud.js
-var require_bili_hud = __commonJS({
-  "obsidian-plugins/link-brain-actions/bili-hud.js"(exports2, module2) {
-    var DM_SVG_ON = `
-        <path d="M8.5 3.6 10.8 6M15.5 3.6 13.2 6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
-        <path d="M19.5 11.4V8.6A2.6 2.6 0 0 0 16.9 6H6.6A2.6 2.6 0 0 0 4 8.6v7.8A2.6 2.6 0 0 0 6.6 19h5.6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
-        <text x="11.2" y="15.2" text-anchor="middle" fill="currentColor" font-size="9.5" font-weight="700" font-family="-apple-system,PingFang SC,Microsoft YaHei,sans-serif">弹</text>
-        <circle cx="17.6" cy="17.4" r="3.6" fill="currentColor"/>
-        <path d="M16 17.4l1.1 1.1 2.2-2.2" stroke="#111" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-      `;
-    var DM_SVG_OFF = `
-        <path d="M8.5 3.6 10.8 6M15.5 3.6 13.2 6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
-        <path d="M19.5 11.4V8.6A2.6 2.6 0 0 0 16.9 6H6.6A2.6 2.6 0 0 0 4 8.6v7.8A2.6 2.6 0 0 0 6.6 19h5.6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
-        <text x="11.2" y="15.2" text-anchor="middle" fill="currentColor" font-size="9.5" font-weight="700" font-family="-apple-system,PingFang SC,Microsoft YaHei,sans-serif">弹</text>
-        <circle cx="17.6" cy="17.4" r="3.3" stroke="currentColor" stroke-width="1.5"/>
-        <line x1="15.4" y1="15.2" x2="19.8" y2="19.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-      `;
-    var template = `
-<style>
-[hidden]{display:none!important}*{box-sizing:border-box}
-button,input{font:inherit;border:0;background:none;color:inherit;padding:0}
-button{cursor:pointer}
-.stage-frame{--cinema-accent:white;color:white;font:14px system-ui}
-    .hud-top {
-      position: absolute;
-      inset: 0 0 auto 0;
-      z-index: 8;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 18px 24px 36px;
-      background: linear-gradient(to bottom, rgb(0 0 0 / 0.58) 0%, rgb(0 0 0 / 0.16) 58%, transparent 100%);
-      pointer-events: none;
-      opacity: 0;
-    }
-    .stage-frame.hud-on .hud-top { opacity: 1; }
-    .hud-top-title {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 14px;
-      font-weight: 500;
-      color: rgb(255 255 255 / 0.9);
-      text-shadow: 0 1px 3px rgb(0 0 0 / 0.7);
-    }
-    .hud-top-badge {
-      font-size: 11px;
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: rgb(255 255 255 / 0.12);
-      color: rgb(255 255 255 / 0.8);
-      font-variant-numeric: tabular-nums;
-    }
-    .hud-top-actions {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      pointer-events: auto;
-    }
-    .stage-frame:not(.hud-on) .hud-top-actions {
-      pointer-events: none;
-    }
-    .fav-btn[aria-pressed="true"] {
-      color: #ff5c77;
-    }
-    .fav-btn[aria-pressed="true"] svg path {
-      fill: currentColor;
-    }
-
-    
-    .hud-bottom {
-      position: absolute;
-      inset: auto 0 0 0;
-      z-index: 9;
-      padding: 46px 16px 7px;
-      background: linear-gradient(
-        to top,
-        rgb(0 0 0 / 0.82) 0%,
-        rgb(0 0 0 / 0.44) 40%,
-        rgb(0 0 0 / 0.12) 74%,
-        transparent 100%
-      );
-      opacity: 0;
-      pointer-events: none;
-      transform: translateY(6px);
-    }
-    .stage-frame.hud-on .hud-bottom {
-      opacity: 1;
-      pointer-events: auto;
-      transform: translateY(0);
-    }
-    @media (prefers-reduced-motion: no-preference) {
-      .hud-top { transition: opacity 0.22s ease; }
-      .hud-bottom { transition: opacity 0.22s ease, transform 0.22s ease; }
-    }
-
-    
-    .scrub-above-time {
-      display: none;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 2px 3px;
-      font-size: 11.5px;
-      font-variant-numeric: tabular-nums;
-      color: rgb(255 255 255 / 0.62);
-      letter-spacing: 0.02em;
-    }
-    .scrub-above-time strong {
-      color: rgb(255 255 255 / 0.9);
-      font-weight: 500;
-    }
-    .stage-frame[data-line="full"] .scrub-above-time {
-      display: flex;
-    }
-    .stage-frame[data-line="full"] .scrub-edge-time {
-      display: none;
-    }
-
-    
-    .scrub-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-bottom: 2px;
-      padding: 0 2px;
-    }
-    .scrub-edge-time {
-      font-size: 11.5px;
-      color: rgb(255 255 255 / 0.8);
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-      flex: 0 0 auto;
-      letter-spacing: 0.02em;
-    }
-    .scrub-edge-time.is-end { color: rgb(255 255 255 / 0.52); }
-    .scrub-wrap {
-      position: relative;
-      flex: 1;
-      height: 12px;
-      display: flex;
-      align-items: center;
-      cursor: pointer;
-      touch-action: none;
-    }
-    .scrub-track {
-      position: relative;
-      width: 100%;
-      height: 3px;
-      border-radius: 999px;
-      background: rgb(255 255 255 / 0.2);
-    }
-    @media (prefers-reduced-motion: no-preference) {
-      .scrub-track { transition: height 0.14s ease; }
-    }
-    @media (hover: hover) {
-      .scrub-wrap:hover .scrub-track,
-      .scrub-wrap.is-dragging .scrub-track { height: 5px; }
-    }
-    .scrub-buffer {
-      position: absolute;
-      inset: 0 auto 0 0;
-      border-radius: 999px;
-      background: rgb(255 255 255 / 0.18);
-      pointer-events: none;
-    }
-    .scrub-fill {
-      position: absolute;
-      inset: 0 auto 0 0;
-      border-radius: 999px;
-      background: var(--cinema-accent);
-      pointer-events: none;
-    }
-    .scrub-thumb {
-      position: absolute;
-      top: 50%;
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: var(--cinema-accent);
-      box-shadow: 0 0 8px rgb(0 0 0 / 0.5);
-      transform: translate(-50%, -50%) scale(0.8);
-      pointer-events: none;
-    }
-    @media (prefers-reduced-motion: no-preference) {
-      .scrub-thumb { transition: transform 0.14s ease; }
-    }
-    @media (hover: hover) {
-      .scrub-wrap:hover .scrub-thumb,
-      .scrub-wrap.is-dragging .scrub-thumb { transform: translate(-50%, -50%) scale(1.15); }
-    }
-    .scrub-preview {
-      position: absolute;
-      bottom: 20px;
-      transform: translateX(-50%);
-      padding: 3px 8px;
-      border-radius: 6px;
-      background: rgb(16 16 20 / 0.9);
-      border: 1px solid rgb(255 255 255 / 0.12);
-      color: #fff;
-      font-size: 11.5px;
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-      pointer-events: none;
-      opacity: 0;
-    }
-    .scrub-preview.is-show { opacity: 1; }
-
-    
-    .hud-bar {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-      align-items: center;
-      gap: 12px;
-      min-height: 34px;
-    }
-    .hud-left {
-      display: flex;
-      align-items: center;
-      justify-content: flex-start;
-      gap: 4px;
-    }
-    .hud-center {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 0;
-    }
-    .hud-right {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 4px;
-    }
-
-    
-    @media (max-width: 620px) {
-      .hud-bar {
-        display: flex;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .hud-left, .hud-right { flex: 0 0 auto; }
-      .hud-center { flex: 1 1 auto; }
-    }
-
-    
-    .hud-btn {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-inline-size: 34px;
-      min-block-size: 34px;
-      padding: 0;
-      border: 0;
-      border-radius: 8px;
-      background: transparent;
-      color: rgb(255 255 255 / 0.84);
-      cursor: pointer;
-      flex: 0 0 auto;
-    }
-    .hud-btn svg { width: 19px; height: 19px; }
-    .hud-btn.dm-tv-btn svg { width: 21px; height: 21px; }
-    .hud-btn.dm-tv-btn[aria-pressed="false"] { color: rgb(255 255 255 / 0.44); }
-
-    
-    .hud-btn.speed-btn {
-      min-inline-size: 38px;
-      padding: 0 6px;
-      font-size: 12.5px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      letter-spacing: -0.01em;
-    }
-    .hud-btn.speed-btn.is-changed {
-      color: var(--cinema-accent);
-    }
-
-    
-    .hud-btn.loop-btn[aria-pressed="true"] {
-      color: var(--cinema-accent);
-    }
-    .hud-btn.loop-btn[aria-pressed="true"]::after {
-      content: "";
-      position: absolute;
-      bottom: 3px;
-      left: 50%;
-      width: 4px;
-      height: 4px;
-      border-radius: 50%;
-      background: var(--cinema-accent);
-      transform: translateX(-50%);
-    }
-
-    @media (hover: hover) {
-      .hud-btn:hover {
-        color: #fff;
-        background: rgb(255 255 255 / 0.1);
-      }
-    }
-    .hud-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-    @media (pointer: coarse) {
-      .hud-btn { min-inline-size: 40px; min-block-size: 40px; }
-    }
-
-    
-    .vol-inline {
-      display: inline-flex;
-      align-items: center;
-    }
-    .vol-slider-box {
-      width: 0;
-      overflow: hidden;
-      display: flex;
-      align-items: center;
-    }
-    @media (prefers-reduced-motion: no-preference) {
-      .vol-slider-box { transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), margin 0.2s ease; }
-    }
-    @media (hover: hover) {
-      .vol-inline:hover .vol-slider-box,
-      .vol-inline:focus-within .vol-slider-box {
-        width: 56px;
-        margin: 0 6px 0 2px;
-      }
-    }
-    .vol-slider {
-      width: 52px;
-      height: 3px;
-      accent-color: var(--cinema-accent);
-      cursor: pointer;
-    }
-
-    
-    .dm-stealth {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      height: 30px;
-      width: 112px;
-      max-width: 100%;
-      padding: 0 12px;
-      border: 0;
-      border-radius: 999px;
-      background: transparent;
-      cursor: text;
-      overflow: hidden;
-    }
-    @media (prefers-reduced-motion: no-preference) {
-      .dm-stealth {
-        transition: width 0.26s cubic-bezier(0.22, 1, 0.36, 1),
-                    background-color 0.2s ease;
-      }
-    }
-    .dm-stealth input {
-      flex: 1;
-      min-width: 0;
-      height: 28px;
-      border: 0;
-      outline: none;
-      background: transparent;
-      color: rgb(255 255 255 / 0.94);
-      font-size: 12.5px;
-      text-align: center;
-      caret-color: var(--cinema-accent);
-    }
-    .dm-stealth input::placeholder { color: rgb(255 255 255 / 0.32); }
-    @media (prefers-reduced-motion: no-preference) {
-      .dm-stealth input::placeholder { transition: color 0.18s ease; }
-    }
-
-    .dm-stealth-send {
-      flex: 0 0 auto;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 0;
-      height: 22px;
-      padding: 0;
-      border: 0;
-      border-radius: 50%;
-      background: transparent;
-      color: rgb(255 255 255 / 0.84);
-      cursor: pointer;
-      opacity: 0;
-      overflow: hidden;
-      pointer-events: none;
-    }
-    @media (prefers-reduced-motion: no-preference) {
-      .dm-stealth-send { transition: width 0.16s ease, opacity 0.16s ease, background-color 0.15s ease; }
-    }
-
-    @media (hover: hover) {
-      .dm-stealth:hover:not(:focus-within) {
-        width: 156px;
-        background: rgb(255 255 255 / 0.045);
-      }
-      .dm-stealth:hover:not(:focus-within) input::placeholder { color: rgb(255 255 255 / 0.56); }
-    }
-    .dm-stealth:focus-within,
-    .dm-stealth.has-text {
-      width: min(260px, 34vw);
-      background: rgb(255 255 255 / 0.085);
-      backdrop-filter: blur(8px);
-    }
-    .dm-stealth:focus-within input,
-    .dm-stealth.has-text input { text-align: left; }
-    .dm-stealth:focus-within input::placeholder { color: rgb(255 255 255 / 0.42); }
-    .dm-stealth.has-text .dm-stealth-send {
-      width: 22px;
-      opacity: 1;
-      pointer-events: auto;
-    }
-    @media (hover: hover) {
-      .dm-stealth.has-text .dm-stealth-send:hover {
-        background: rgb(255 255 255 / 0.16);
-        color: #fff;
-      }
-    }
-
-.dm-stealth:has(input:not(:placeholder-shown)) .dm-stealth-send{opacity:1;width:26px;pointer-events:auto}
-.hud-top-title{min-width:0;flex:1}.hud-top-actions{flex:none}.hud-right button:hover{background:#ffffff18}
-#top-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dm-stealth input::placeholder{color:rgb(255 255 255 / .64)}
-.dm-stealth:hover:not(:focus-within) input::placeholder,.dm-stealth:focus-within input::placeholder{color:rgb(255 255 255 / .8)}
-@media (min-width: 900px){
-  .stage-frame{font-size:18px}
-  .hud-top-title{font-size:18px}
-  .hud-top-badge{font-size:14px}
-  .hud-bottom{padding:46px 22px 15px}
-  .hud-btn,.hud-btn.speed-btn{min-inline-size:44px;min-block-size:44px}
-  .hud-btn svg{width:26px;height:26px}
-  .hud-btn.dm-tv-btn svg{width:28px;height:28px}
-  .hud-btn.speed-btn,.dm-stealth input{font-size:16px}
-  .dm-stealth{width:144px;height:38px}
-  .scrub-edge-time,.scrub-preview{font-size:15px}
-  .scrub-wrap{height:18px}
-  .scrub-track{height:4px}
-  .scrub-thumb{width:12px;height:12px}
-}
-</style><div class="stage-frame hud-on" data-line="edge">
-      <div class="hud-top">
-        <div class="hud-top-title">
-          <span class="hud-top-badge" id="top-badge"></span>
-          <span id="top-title"></span>
-        </div>
-        <div class="hud-top-actions">
-          <button type="button" class="hud-btn fav-btn" id="btn-fav" aria-pressed="false" aria-label="收藏" title="收藏 (S)">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      
-      <div class="hud-bottom" id="hud-bottom">
-        <div class="scrub-above-time">
-          <span><strong id="above-cur">06:18</strong> / <span id="above-dur">30:44</span></span>
-        </div>
-        <div class="scrub-row">
-          <span class="scrub-edge-time" id="edge-cur">06:18</span>
-          <div class="scrub-wrap" id="scrub-wrap" role="slider" aria-label="播放进度" aria-valuemin="0" aria-valuemax="1844" aria-valuenow="378" tabindex="0">
-            <div class="scrub-track">
-              <div class="scrub-buffer" style="width: 58%;"></div>
-              <div class="scrub-fill" id="scrub-fill" style="width: 20.5%;"></div>
-              <div class="scrub-thumb" id="scrub-thumb" style="left: 20.5%;"></div>
-            </div>
-            <div class="scrub-preview" id="scrub-preview">
-              <span id="scrub-preview-time">06:18</span>
-            </div>
-          </div>
-          <span class="scrub-edge-time is-end" id="edge-dur">30:44</span>
-        </div>
-
-        
-        <div class="hud-bar" id="hud-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="播放器控制栏">
-          <div class="hud-left" role="group" aria-label="播放控制">
-            <button type="button" class="hud-btn" id="btn-play" aria-label="暂停" title="播放 / 暂停 (Space)">
-              <svg id="ico-play" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
-            </button>
-
-            <div class="vol-inline">
-              <button type="button" class="hud-btn" id="btn-mute" aria-label="静音" title="音量 / 静音">
-                <svg id="ico-vol" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
-                </svg>
-              </button>
-              <div class="vol-slider-box">
-                <input type="range" class="vol-slider" id="vol-range" min="0" max="100" value="80" aria-label="音量" />
-              </div>
-            </div>
-
-            <button type="button" class="hud-btn loop-btn" id="btn-loop" aria-pressed="false" aria-label="单曲循环" title="单曲循环 (L)">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/>
-                <path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>
-                <path d="M12.2 9.5v5M10.9 10.6l1.3-1.1" stroke-width="1.75"/>
-              </svg>
-            </button>
-
-            <button type="button" class="hud-btn speed-btn" id="btn-speed" aria-label="播放倍速" title="播放倍速">1×</button>
-          </div>
-
-          
-          <div class="hud-center">
-            <label class="dm-stealth" id="dm-stealth">
-              <input type="text" id="dm-input" placeholder="发弹幕…" autocomplete="off" aria-label="发弹幕" />
-              <button type="button" class="dm-stealth-send" id="dm-send-btn" aria-label="发送弹幕" title="回车发送">
-                <svg width="13" height="13" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>
-                </svg>
-              </button>
-            </label>
-          </div>
-
-          
-          <div class="hud-right" role="group" aria-label="弹幕与视图">
-            <button type="button" class="hud-btn dm-tv-btn" id="btn-dm-toggle" aria-pressed="true" aria-label="开关弹幕" title="开关弹幕 (D)">
-              <svg id="ico-dm-toggle" aria-hidden="true" viewBox="0 0 24 24" fill="none"></svg>
-            </button>
-
-            <button type="button" class="hud-btn dm-tv-btn" id="btn-dm-cfg" aria-label="弹幕设置" title="弹幕设置">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
-                <path d="M8.5 3.6 10.8 6M15.5 3.6 13.2 6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
-                <path d="M19.5 11.2V8.6A2.6 2.6 0 0 0 16.9 6H6.6A2.6 2.6 0 0 0 4 8.6v7.8A2.6 2.6 0 0 0 6.6 19h5.2" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
-                <text x="11.2" y="15.2" text-anchor="middle" fill="currentColor" font-size="9.5" font-weight="700" font-family="-apple-system,PingFang SC,Microsoft YaHei,sans-serif">弹</text>
-                <g transform="translate(17.5, 17.5)" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-                  <circle cx="0" cy="0" r="2.1"/>
-                  <path d="M0-3.8v1M0 2.8v1M-3.8 0h1M2.8 0h1M-2.7-2.7l.7.7M2 2l.7.7M2.7-2.7l-.7.7M-2 2l-.7.7"/>
-                </g>
-              </svg>
-            </button>
-
-            <button type="button" class="hud-btn" id="btn-episodes" aria-label="选集列表" title="选集列表">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
-                <circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/>
-              </svg>
-            </button>
-
-            <button type="button" class="hud-btn" id="btn-pip" aria-pressed="false" aria-label="小窗播放" title="小窗播放（画中画）">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2.5" y="4.5" width="19" height="15" rx="2.2"/>
-                <rect x="11.5" y="11" width="7.2" height="5.5" rx="1" fill="currentColor" stroke="none"/>
-              </svg>
-            </button>
-
-            <button type="button" class="hud-btn" id="btn-exit-fs" aria-label="退出全屏" title="退出全屏 (F / Esc)">
-              <svg aria-hidden="true" viewBox="0 0 22 22" fill="currentColor">
-                <path d="M7 4h2v5H4V7h3V4zm8 0v3h3v2h-5V4h2zM4 13h5v5H7v-3H4v-2zm9 0h5v2h-3v3h-2v-5z"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-      </div>
-</div>`;
-    module2.exports = function cinema({ media, video: v, bar, ctl, plugin, meta, panel, say, readStar }) {
-      const doc = media.ownerDocument, win = doc.defaultView, ws = plugin.app.workspace;
-      const { fsField: field, fsBtn, fsRetryBtn: retry, toggleBtn, menuBtn, itemId } = ctl;
-      const observer = new win.MutationObserver(sync);
-      let close;
-      function sync() {
-        const active = media.classList.contains("is-lb-fullscreen");
-        if (active && !close) close = mount();
-        if (!active && close) {
-          close();
-          close = null;
-        }
-      }
-      observer.observe(media, { attributes: true, attributeFilter: ["class"] });
-      sync();
-      return () => {
-        observer.disconnect();
-        close?.();
-      };
-      function mount() {
-        const host = doc.createElement("div");
-        host.className = "lb-bili-hud";
-        host.style.cssText = "position:absolute;inset:0;z-index:10;pointer-events:none";
-        const root = host.attachShadow({ mode: "open" });
-        root.innerHTML = template;
-        for (const el of root.querySelectorAll("[title]")) {
-          if (!el.hasAttribute("aria-label")) el.setAttribute("aria-label", el.title);
-          el.removeAttribute("title");
-        }
-        const get = (id) => root.getElementById(id);
-        const button = (name) => get("btn-" + name);
-        const old = (name) => bar.querySelector(".lb-video-" + name + ",.lb-player-" + name);
-        const title = media.querySelector(".lb-player-fs-title");
-        const pick = old("pick");
-        const original = v.controls;
-        const saved = [bar, title].filter(Boolean).map((el) => [el, el.style.cssText]);
-        for (const [el] of saved) el.style.setProperty("display", "none", "important");
-        media.__lbCinema = true;
-        v.controls = false;
-        media.appendChild(host);
-        const abort = new win.AbortController();
-        const listen = (el, type, fn) => el.addEventListener(type, fn, { signal: abort.signal });
-        const stage = root.querySelector(".stage-frame");
-        const label = title?.textContent?.split(" · ") || [];
-        get("top-badge").textContent = label.length > 1 ? label.shift() : "B站";
-        get("top-title").textContent = label.join(" · ") || meta.title || itemId;
-        get("dm-input").replaceWith(field);
-        if (pick) {
-          const head = media.querySelector(".lb-player-fs-drawer-head");
-          for (const name of ["prev", "next"]) {
-            const nav = old(name).cloneNode(true);
-            nav.onclick = () => old(name).click();
-            head.lastElementChild.before(nav);
-            abort.signal.addEventListener("abort", () => nav.remove());
-          }
-        }
-        get("dm-send-btn").before(retry);
-        get("dm-send-btn").onpointerdown = (e) => e.preventDefault();
-        get("dm-send-btn").onclick = (e) => {
-          e.preventDefault();
-          fsBtn.click();
-        };
-        root.addEventListener("keydown", (e) => e.stopPropagation());
-        for (const type of ["click", "dblclick"]) root.addEventListener(type, (e) => e.stopPropagation());
-        let timer;
-        function wake() {
-          stage.classList.add("hud-on");
-          clearTimeout(timer);
-          timer = setTimeout(() => {
-            if (!v.paused && root.activeElement !== field && panel.hidden && !root.querySelector(".hud-bottom:hover"))
-              stage.classList.remove("hud-on");
-          }, 2200);
-        }
-        for (const type of ["pointermove", "pointerdown", "focusin", "focusout"]) listen(media, type, wake);
-        const fav = button("fav");
-        function star(on) {
-          fav.setAttribute("aria-pressed", String(on));
-          fav.setAttribute("aria-label", on ? "取消收藏 (S)" : "收藏 (S)");
-        }
-        fav.disabled = true;
-        readStar().then(star).catch(() => {
-        }).finally(() => {
-          fav.disabled = false;
-        });
-        const ref = ws.on("link-brain:star", (id, on) => {
-          if (id === itemId) star(on);
-        });
-        fav.onclick = async () => {
-          fav.disabled = true;
-          try {
-            star((await plugin.starNote(itemId, fav.getAttribute("aria-pressed") !== "true")).starred);
-          } catch (e) {
-            say(e.message, "warn");
-          } finally {
-            fav.disabled = false;
-          }
-        };
-        button("play").onclick = () => v.paused ? v.play() : v.pause();
-        button("mute").onclick = () => {
-          v.muted = !v.muted;
-        };
-        get("vol-range").oninput = (e) => {
-          v.muted = false;
-          v.volume = e.target.value / 100;
-        };
-        button("loop").onclick = () => {
-          old("loop").click();
-          state();
-        };
-        const rates = doc.createElement("div");
-        rates.style.cssText = "position:absolute;bottom:96px;display:grid;gap:3px;background:#17171bec;padding:6px;border-radius:12px;box-shadow:0 4px 24px #0006";
-        rates.hidden = true;
-        button("speed").after(rates);
-        for (const rate of pick ? [2, 1.5, 1.25, 1, 0.75] : [3, 2, 1.5, 1.25, 1, 0.75]) {
-          const opt = doc.createElement("button");
-          opt.className = "hud-btn";
-          opt.textContent = rate + "×";
-          opt.style.width = "72px";
-          opt.onclick = () => {
-            rates.hidden = true;
-            if (pick) {
-              old("speed").setRate(rate);
-            } else {
-              v.playbackRate = rate;
-              old("speed").textContent = rate + "×";
-            }
-          };
-          rates.appendChild(opt);
-        }
-        button("speed").onclick = () => {
-          rates.hidden = !rates.hidden;
-          rates.style.left = button("speed").getBoundingClientRect().left - host.getBoundingClientRect().left - 18 + "px";
-          for (const opt of rates.children) opt.style.background = opt.textContent === v.playbackRate + "×" ? "#ffffff28" : "";
-        };
-        listen(media, "pointerdown", (e) => {
-          if (!e.composedPath().includes(button("speed")) && !e.composedPath().includes(rates)) rates.hidden = true;
-        });
-        button("dm-toggle").onclick = () => toggleBtn.click();
-        button("dm-cfg").onclick = () => menuBtn.click();
-        button("exit-fs").onclick = () => old("full").click();
-        const leave = async () => {
-          v.pause();
-          await require_media_nav().fullscreen.exit(media);
-        };
-        const continuous = doc.createElement("button");
-        continuous.className = "hud-btn";
-        continuous.textContent = "连播";
-        continuous.setAttribute("aria-label", "按标签连播");
-        continuous.style.cssText = "padding:0 10px";
-        fav.before(continuous);
-        continuous.onclick = async () => {
-          await leave();
-          if (pick) plugin.playerUI.openTagPicker({ itemId });
-          else old("playlist").click();
-        };
-        const episodes = button("episodes");
-        if (pick) episodes.onclick = () => pick.click();
-        else {
-          const list = doc.createElement("div");
-          list.style.cssText = "position:absolute;right:16px;bottom:96px;display:grid;gap:4px;width:min(360px,85vw);max-height:55vh;overflow:auto;background:#161619ed;border:1px solid #ffffff26;padding:12px;border-radius:12px;color:white";
-          list.hidden = true;
-          episodes.after(list);
-          listen(media, "pointerdown", (e) => {
-            if (!e.composedPath().includes(list) && !e.composedPath().includes(episodes)) list.hidden = true;
-          });
-          episodes.onclick = async () => {
-            list.hidden = !list.hidden;
-            if (list.hidden) return;
-            list.textContent = "正在读取选集…";
-            const group = await plugin.playerUI.partsFor(itemId);
-            list.textContent = group?.ok ? "选集" : "暂无其他本地分集";
-            if (!group?.ok) return;
-            group.items.forEach((it, i) => {
-              const row = doc.createElement("button");
-              const part = it.item_id.match(/_p(\d+)$/)?.[1] || 1;
-              row.textContent = "P" + part + "  " + it.title;
-              row.style.cssText = "text-align:left;padding:8px;border-radius:6px;line-height:1.5";
-              if (it.item_id === itemId) {
-                row.style.background = "#ffffff26";
-                row.onclick = () => {
-                  list.hidden = true;
-                };
-              } else row.onclick = async () => {
-                await leave();
-                const view = await plugin.playerUI.startPlaylist({ ...group, start_index: i });
-                await view.toggleFull();
-              };
-              list.appendChild(row);
-            });
-          };
-        }
-        const pip = button("pip");
-        pip.hidden = !doc.pictureInPictureEnabled;
-        pip.onclick = async () => {
-          try {
-            if (doc.pictureInPictureElement === v) await doc.exitPictureInPicture();
-            else await v.requestPictureInPicture();
-          } catch (e) {
-            say(e.message, "warn");
-          }
-        };
-        function state() {
-          get("ico-play").innerHTML = v.paused ? '<path d="M8 5v14l11-7z"/>' : '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
-          button("play").setAttribute("aria-label", v.paused ? "播放" : "暂停");
-          button("loop").setAttribute("aria-pressed", String(v.loop));
-          button("speed").textContent = v.playbackRate + "×";
-          const vol = v.muted ? 0 : v.volume;
-          get("vol-range").value = vol * 100;
-          get("ico-vol").innerHTML = vol === 0 ? '<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"/>' : '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>';
-          pip.setAttribute("aria-pressed", String(doc.pictureInPictureElement === v));
-          wake();
-        }
-        for (const type of ["pause", "play", "volumechange", "ratechange", "enterpictureinpicture", "leavepictureinpicture"]) listen(v, type, state);
-        const dm = () => {
-          const on = toggleBtn.getAttribute("aria-pressed") === "true";
-          button("dm-toggle").setAttribute("aria-pressed", String(on));
-          get("ico-dm-toggle").innerHTML = on ? DM_SVG_ON : DM_SVG_OFF;
-        };
-        const watch = new win.MutationObserver(dm);
-        watch.observe(toggleBtn, { attributes: true, attributeFilter: ["aria-pressed"] });
-        const scrub = get("scrub-wrap"), preview = get("scrub-preview");
-        const duration = () => Number.isFinite(v.duration) ? v.duration : 0;
-        const fmt = (s) => [Math.floor(s / 60), Math.floor(s % 60)].map((x) => String(x).padStart(2, "0")).join(":");
-        function progress() {
-          const d = duration(), t = v.currentTime, pct = d ? t / d * 100 : 0;
-          get("edge-cur").textContent = fmt(t);
-          get("edge-dur").textContent = fmt(d);
-          get("scrub-fill").style.width = get("scrub-thumb").style.left = pct + "%";
-          root.querySelector(".scrub-buffer").style.width = (d && v.buffered.length ? v.buffered.end(v.buffered.length - 1) / d * 100 : 0) + "%";
-          scrub.setAttribute("aria-valuemax", d);
-          scrub.setAttribute("aria-valuenow", Math.floor(t));
-        }
-        for (const type of ["timeupdate", "durationchange", "progress", "seeking"]) listen(v, type, progress);
-        scrub.onpointermove = (e) => {
-          const r = scrub.getBoundingClientRect(), x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-          get("scrub-preview-time").textContent = fmt(x * duration());
-          preview.style.left = x * 100 + "%";
-          preview.classList.add("is-show");
-          if (scrub.hasPointerCapture(e.pointerId) && duration()) v.currentTime = x * duration();
-        };
-        scrub.onpointerdown = (e) => {
-          scrub.setPointerCapture(e.pointerId);
-          scrub.onpointermove(e);
-        };
-        scrub.onpointerleave = () => preview.classList.remove("is-show");
-        scrub.onkeydown = (e) => {
-          if (e.key === "ArrowLeft" || e.key === "ArrowRight") v.currentTime += e.key === "ArrowLeft" ? -5 : 5;
-        };
-        listen(doc, "keydown", (e) => {
-          if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || e.target.closest?.("input,textarea,[contenteditable=true]")) return;
-          const name = { s: "fav", l: "loop", f: "exit-fs", " ": "play" }[e.key.toLowerCase()];
-          if (name) {
-            e.preventDefault();
-            button(name).click();
-            wake();
-          }
-        });
-        state();
-        dm();
-        progress();
-        return () => {
-          abort.abort();
-          watch.disconnect();
-          clearTimeout(timer);
-          ws.offref(ref);
-          ctl.fsBox.prepend(field, retry);
-          host.remove();
-          for (const [el, css] of saved) el.style.cssText = css;
-          delete media.__lbCinema;
-          v.controls = original;
-          media.__lbFsSync?.();
-        };
-      }
-    };
-  }
-});
-
-// obsidian-plugins/link-brain-actions/danmaku.js
-var require_danmaku = __commonJS({
-  "obsidian-plugins/link-brain-actions/danmaku.js"(exports2, module2) {
-    "use strict";
-    var archiveLayout = require_archive_layout();
-    var DEFAULTS = Object.freeze({ on: true, opacity: 0.9, scale: 1, area: 0.5, speed: 1, block: Object.freeze({ scroll: false, top: false, bottom: false }) });
-    var AREAS = [[0.25, "1/4 屏"], [0.5, "半屏"], [1, "全屏"]];
-    var SPEEDS = [[0.7, "慢"], [1, "标准"], [1.35, "快"], [1.7, "很快"]];
-    var BLOCKS = [["scroll", "滚动"], ["top", "顶部"], ["bottom", "底部"]];
-    var SCROLL_SEC = 8;
-    var FIX_SEC = 4;
-    var MAX_LIVE = 150;
-    var LATE_SEC = 1;
-    var GAP = 12;
-    var POOL_MAX = 200;
-    var NOTES_FILE = "notes.json";
-    var MINE_TEXT_MAX = 40;
-    var ADV_MAX = 15;
-    var ADV_W = 672;
-    var ADV_H = 438;
-    var AWAKE_MS = 2e3;
-    var ANNOT_EVENT = "link-brain:annotations";
-    var STYLE_ID = "lb-danmaku-style";
-    var SID_RE = /^[A-Za-z0-9_-]{3,64}$/;
-    var live = /* @__PURE__ */ new Set();
-    var xmlCache = /* @__PURE__ */ new Map();
-    var writeQueues = /* @__PURE__ */ new Map();
-    function clamp(v, lo, hi) {
-      v = Number(v);
-      return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo;
-    }
-    function nearest(v, list, d) {
-      const n = Number(v);
-      if (v === null || v === void 0 || v === "" || !Number.isFinite(n)) return d;
-      let best = list[0][0];
-      for (const [x] of list) if (Math.abs(x - n) < Math.abs(best - n)) best = x;
-      return best;
-    }
-    function normalizeSettings(raw) {
-      const r = raw && typeof raw === "object" ? raw : {};
-      const b = r.block && typeof r.block === "object" ? r.block : {};
-      const num = (v, d, lo, hi) => v === void 0 || v === null || v === "" || !Number.isFinite(Number(v)) ? d : clamp(v, lo, hi);
-      return {
-        on: r.on === void 0 ? DEFAULTS.on : !!r.on,
-        opacity: num(r.opacity, DEFAULTS.opacity, 0.1, 1),
-        scale: num(r.scale, DEFAULTS.scale, 0.5, 2),
-        area: nearest(r.area, AREAS, DEFAULTS.area),
-        speed: nearest(r.speed, SPEEDS, DEFAULTS.speed),
-        block: { scroll: !!b.scroll, top: !!b.top, bottom: !!b.bottom }
-      };
-    }
-    function settingsOf(plugin) {
-      return normalizeSettings(plugin && plugin.settings && plugin.settings.media && plugin.settings.media.danmaku);
-    }
-    var ENT = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-    function decodeEntities(s) {
-      return String(s).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
-        if (e[0] === "#") {
-          const n = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-          try {
-            return Number.isFinite(n) && n > 0 ? String.fromCodePoint(n) : m;
-          } catch {
-            return m;
-          }
-        }
-        const v = ENT[e.toLowerCase()];
-        return v === void 0 ? m : v;
-      });
-    }
-    var MODE = { 1: "scroll", 2: "scroll", 3: "scroll", 6: "scroll", 4: "bottom", 5: "top", 7: "adv" };
-    function advPos(v, ref) {
-      const s = String(v == null ? "" : v).trim(), n = Number(s);
-      if (!s || !Number.isFinite(n)) return 0;
-      return clamp(s.includes(".") && n <= 1 ? n : n / ref, 0, 0.98);
-    }
-    function parseAdv(raw) {
-      let a;
-      try {
-        a = JSON.parse(raw);
-      } catch {
-        return null;
-      }
-      if (!Array.isArray(a) || a.length < 5) return null;
-      const text = String(a[4] == null ? "" : a[4]).replace(/\/n/g, "\n").replace(/\r/g, "").split("\n").map((x) => x.trimEnd()).join("\n").trim().slice(0, 2e3);
-      if (!text) return null;
-      const alpha = parseFloat(String(a[2] == null ? "1" : a[2]).split("-")[0]);
-      return { x: advPos(a[0], ADV_W), y: advPos(a[1], ADV_H), alpha: Number.isFinite(alpha) ? clamp(alpha, 0.05, 1) : 1, dur: clamp(Number(a[3]) || 4, 0.5, ADV_MAX), text };
-    }
-    function parseXml(text) {
-      const out = [];
-      const re = /<d\s[^>]*?\bp\s*=\s*"([^"]*)"[^>]*>([\s\S]*?)<\/d>/g;
-      const src = String(text || "");
-      let m;
-      while (m = re.exec(src)) {
-        const p = m[1].split(",");
-        const time = Number(p[0]), mode = MODE[Number(p[1])];
-        if (!Number.isFinite(time) || time < 0 || !mode) continue;
-        const color = Number(p[3]);
-        const base = { time, mode, size: clamp(Number(p[2]) || 25, 12, mode === "adv" ? 128 : 64), color: Number.isFinite(color) ? color & 16777215 : 16777215, mine: false };
-        if (mode === "adv") {
-          const adv = parseAdv(decodeEntities(m[2]));
-          if (adv) out.push({ ...base, ...adv });
-          continue;
-        }
-        const txt = decodeEntities(m[2]).replace(/\s*[\r\n]+\s*/g, " ").trim();
-        if (!txt) continue;
-        out.push({ ...base, text: txt });
-      }
-      out.sort((a, b) => a.time - b.time);
-      return out;
-    }
-    function colorCss(n) {
-      return "#" + ((Number(n) || 0) & 16777215).toString(16).padStart(6, "0");
-    }
-    function lowerBound(arr, t) {
-      let lo = 0, hi = arr.length;
-      while (lo < hi) {
-        const mid = lo + hi >> 1;
-        if (arr[mid].time < t) lo = mid + 1;
-        else hi = mid;
-      }
-      return lo;
-    }
-    function upperBound(arr, t) {
-      let lo = 0, hi = arr.length;
-      while (lo < hi) {
-        const mid = lo + hi >> 1;
-        if (arr[mid].time <= t) lo = mid + 1;
-        else hi = mid;
-      }
-      return lo;
-    }
-    function estimateWidth(text, px) {
-      let n = 0;
-      for (const ch of String(text)) n += ch.codePointAt(0) > 11903 ? 1 : 0.58;
-      return Math.ceil(n * px);
-    }
-    function holdOf(d) {
-      return d.mode === "adv" ? Number(d.dur) || FIX_SEC : FIX_SEC;
-    }
-    var Engine = class {
-      constructor(layer, { measure = null, kMin = 0.55 } = {}) {
-        this.layer = layer;
-        this.doc = layer.ownerDocument;
-        this.items = [];
-        this.next = 0;
-        this.live = [];
-        this.pool = [];
-        this.W = 0;
-        this.H = 0;
-        this.t = 0;
-        this.settings = normalizeSettings(null);
-        this.measure = measure || estimateWidth;
-        this.kMin = kMin;
-        this.stats = { emitted: 0, created: 0, dropped: 0 };
-        this.layout();
-      }
-      setItems(items) {
-        this.items = items.slice().sort((a, b) => a.time - b.time);
-        this.reset(this.t);
-      }
-      setSettings(s) {
-        const next = normalizeSettings(s), cur = this.settings;
-        const relayout = next.scale !== cur.scale || next.area !== cur.area || next.speed !== cur.speed || JSON.stringify(next.block) !== JSON.stringify(cur.block);
-        this.settings = next;
-        if (relayout) {
-          this.layout();
-          this.reset(this.t);
-        }
-      }
-      resize(W, H) {
-        W = Math.max(0, Math.round(W || 0));
-        H = Math.max(0, Math.round(H || 0));
-        if (W === this.W && H === this.H) return false;
-        this.W = W;
-        this.H = H;
-        this.layout();
-        this.reset(this.t);
-        return true;
-      }
-      layout() {
-        const s = this.settings;
-        this.k = clamp(Math.sqrt(Math.max(1, this.W * this.H)) / 800, this.kMin, 1.25) * s.scale;
-        this.laneH = Math.max(12, Math.ceil(25 * this.k * 1.3));
-        this.nLanes = Math.max(1, Math.floor(this.H * s.area / this.laneH));
-        this.dur = SCROLL_SEC / s.speed;
-        this.lanes = { scroll: new Array(this.nLanes).fill(null), top: new Array(this.nLanes).fill(null), bottom: new Array(this.nLanes).fill(null) };
-      }
-      fontPx(d) {
-        return Math.max(10, Math.round(d.size * this.k));
-      }
-      // 放一条：找一行不会撞车的；没有就丢（force = 用户刚发的那条，挤也要挤上去）。visibleNow = 一出来就整条在画面里（暂停时发也看得见）
-      emit(d, start, { force = false, visibleNow = false } = {}) {
-        const s = this.settings;
-        if (!force && (s.block[d.mode] || this.live.length >= MAX_LIVE)) return null;
-        const px = this.fontPx(d);
-        if (d.mode === "adv") return this.emitAdv(d, start, px);
-        const w = this.measure(d.text, px, this.doc) + (d.mine ? 10 : 0);
-        let lane = -1, v = 0;
-        if (d.mode === "scroll") {
-          v = (this.W + w) / this.dur;
-          if (visibleNow) start -= (w + GAP) / v;
-          const L = this.lanes.scroll;
-          let best = 0, bestRoom = -Infinity;
-          for (let i = 0; i < L.length; i++) {
-            const r = L[i];
-            if (!r || r.dead) {
-              lane = i;
-              break;
-            }
-            const tail = this.W - (start - r.start) * r.v + r.w;
-            const room = this.W - tail;
-            if (room >= GAP && (v <= r.v || room / (v - r.v) >= tail / r.v)) {
-              lane = i;
-              break;
-            }
-            if (room > bestRoom) {
-              bestRoom = room;
-              best = i;
-            }
-          }
-          if (lane < 0 && force) lane = best;
-        } else {
-          const L = this.lanes[d.mode];
-          for (let i = 0; i < L.length; i++) {
-            const r = L[i];
-            if (!r || r.dead || start - r.start >= FIX_SEC) {
-              lane = i;
-              break;
-            }
-          }
-          if (lane < 0 && force) lane = 0;
-        }
-        if (lane < 0) {
-          this.stats.dropped++;
-          return null;
-        }
-        let el = this.pool.pop();
-        if (!el) {
-          el = this.doc.createElement("div");
-          this.stats.created++;
-        }
-        el.className = "lb-dm-item" + (d.mode === "scroll" ? "" : " is-fixed") + (d.mine ? " is-mine" : "");
-        el.textContent = d.text;
-        el.style.color = colorCss(d.color);
-        el.style.fontSize = px + "px";
-        el.style.opacity = "";
-        const y = d.mode === "bottom" ? Math.max(0, this.H - (lane + 1) * this.laneH) : lane * this.laneH;
-        const rec = { d, el, mode: d.mode, lane, start, w, v, y, dead: false };
-        el.style.transform = d.mode === "scroll" ? `translate3d(${this.W}px,${y}px,0)` : `translate3d(-50%,${y}px,0)`;
-        this.lanes[d.mode][lane] = rec;
-        this.live.push(rec);
-        this.layer.appendChild(el);
-        this.stats.emitted++;
-        return rec;
-      }
-      // 高级弹幕：不占行，按 XML 里的位置（画面比例）放，起始透明度，停 d.dur 秒
-      emitAdv(d, start, px) {
-        let el = this.pool.pop();
-        if (!el) {
-          el = this.doc.createElement("div");
-          this.stats.created++;
-        }
-        el.className = "lb-dm-item is-adv";
-        el.textContent = d.text;
-        el.style.color = colorCss(d.color);
-        el.style.fontSize = px + "px";
-        el.style.opacity = String(d.alpha == null ? 1 : d.alpha);
-        const x = Math.round(d.x * this.W), y = Math.round(d.y * this.H);
-        el.style.transform = `translate3d(${x}px,${y}px,0)`;
-        const rec = { d, el, mode: "adv", lane: -1, start, w: 0, v: 0, y, dead: false };
-        this.live.push(rec);
-        this.layer.appendChild(el);
-        this.stats.emitted++;
-        return rec;
-      }
-      drop(r) {
-        if (r.dead) return;
-        r.dead = true;
-        r.el.remove();
-        if (this.pool.length < POOL_MAX) this.pool.push(r.el);
-      }
-      // 只改屏幕上这几条的 transform；出了画面 / 到点的收回池子
-      place(t) {
-        let j = 0;
-        for (const r of this.live) {
-          if (r.dead) continue;
-          if (r.mode === "scroll") {
-            const x = this.W - (t - r.start) * r.v;
-            if (x + r.w < 0) {
-              this.drop(r);
-              continue;
-            }
-            r.el.style.transform = `translate3d(${x.toFixed(1)}px,${r.y}px,0)`;
-          } else if (t - r.start >= holdOf(r.d)) {
-            this.drop(r);
-            continue;
-          }
-          this.live[j++] = r;
-        }
-        this.live.length = j;
-      }
-      // 播放中的一帧：时间往回跳或一下跳太远（拖进度条、循环回到开头）就按新时间重排，否则只放到点的那几条
-      frame(t) {
-        if (!(t >= this.t - 0.25 && t <= this.t + 2)) {
-          this.reset(t);
-          return;
-        }
-        this.t = Math.max(this.t, t);
-        const items = this.items;
-        while (this.next < items.length && items[this.next].time <= this.t) {
-          const d = items[this.next++];
-          if (this.t - d.time <= LATE_SEC) this.emit(d, d.time);
-        }
-        this.place(this.t);
-      }
-      clear() {
-        for (const r of this.live) this.drop(r);
-        this.live = [];
-        for (const k of Object.keys(this.lanes)) this.lanes[k].fill(null);
-      }
-      // 按时间 t 重排：清掉屏幕上的，把「此刻本该还在画面里」的按各自出发时间放回去（拖进度条后画面和从头播到这里一样）
-      reset(t) {
-        t = Math.max(0, Number(t) || 0);
-        this.clear();
-        this.t = t;
-        const items = this.items;
-        let i = lowerBound(items, t - Math.max(this.dur, FIX_SEC, ADV_MAX));
-        for (; i < items.length && items[i].time <= t; i++) {
-          const d = items[i], age = t - d.time;
-          if (d.mode === "scroll" ? age < this.dur : age < holdOf(d)) this.emit(d, d.time);
-        }
-        this.next = i;
-        this.place(t);
-      }
-      // 用户刚发的一条：插进时间线（已经播过的位置，不会被指针再放一次），立刻挤上画面
-      insertNow(d, t) {
-        const idx = upperBound(this.items, d.time);
-        this.items.splice(idx, 0, d);
-        if (idx <= this.next) this.next++;
-        const rec = this.emit(d, t, { force: true, visibleNow: true });
-        this.place(this.t);
-        return rec;
-      }
-      removeItem(d) {
-        const idx = this.items.indexOf(d);
-        if (idx >= 0) {
-          this.items.splice(idx, 1);
-          if (idx < this.next) this.next--;
-        }
-        for (const r of this.live) if (r.d === d) this.drop(r);
-        this.live = this.live.filter((r) => !r.dead);
-      }
-    };
-    function sourceIdOf(itemId, src) {
-      const id = String(itemId || "");
-      if (id) {
-        const m = /^bili-(.+)$/.exec(id);
-        return m && SID_RE.test(m[1]) ? m[1] : "";
-      }
-      const info = archiveLayout.extractArchiveRel(src);
-      if (!info || info.source !== "bilibili") return "";
-      return SID_RE.test(info.sourceId) ? info.sourceId : "";
-    }
-    async function readJson(adapter, p) {
-      try {
-        const v = JSON.parse(await adapter.read(p));
-        return v && typeof v === "object" ? v : null;
-      } catch {
-        return null;
-      }
-    }
-    function cleanText(s, max = MINE_TEXT_MAX) {
-      const t = String(s == null ? "" : s).replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
-      const chars = [...t];
-      return chars.length > max ? chars.slice(0, max).join("") + "…" : t;
-    }
-    function annotKey(a) {
-      return a.id || "ts:" + (a.ts || "") + "|" + (a.text || "");
-    }
-    function annotationItems(doc) {
-      if (!doc || typeof doc !== "object" || !Array.isArray(doc.annotations)) return [];
-      const tomb = new Set(Array.isArray(doc.deleted) ? doc.deleted : []);
-      const out = [];
-      for (const a of doc.annotations) {
-        if (!a || typeof a !== "object" || typeof a.video_t !== "number" || !Number.isFinite(a.video_t) || a.video_t < 0) continue;
-        const key = annotKey(a);
-        if (tomb.has(key)) continue;
-        const text = cleanText(a.text);
-        if (!text) continue;
-        out.push({ time: a.video_t, mode: "scroll", size: 25, color: 16777215, text, mine: true, id: key });
-      }
-      out.sort((x, y) => x.time - y.time);
-      return out;
-    }
-    async function readNotes(adapter, file) {
-      try {
-        if (typeof adapter.exists === "function" && !await adapter.exists(file)) return { items: [], broken: false };
-        const doc = JSON.parse(String(await adapter.read(file)).replace(/^\uFEFF/, ""));
-        return { items: annotationItems(doc), broken: !doc || typeof doc !== "object" || Array.isArray(doc) };
-      } catch {
-        return { items: [], broken: true };
-      }
-    }
-    var newAnnotId = () => "a" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    var waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
-    function withNotesLock(targetApp, file, fn) {
-      const map = targetApp && (targetApp.__lbNotesLocks || (targetApp.__lbNotesLocks = /* @__PURE__ */ new Map())) || writeQueues;
-      const key = String(file || "").replace(/\\/g, "/").split("/").slice(-3).join("/");
-      const prev = map.get(key) || Promise.resolve();
-      const next = prev.catch(() => {
-      }).then(fn);
-      const tracked = next.finally(() => {
-        if (map.get(key) === tracked) map.delete(key);
-      });
-      map.set(key, tracked);
-      return tracked;
-    }
-    async function readNotesDisk(adapter, file) {
-      let raw = null;
-      try {
-        if (typeof adapter.exists === "function" && !await adapter.exists(file)) return { ok: true, doc: {} };
-        raw = await adapter.read(file);
-      } catch (err) {
-        if (err && (err.code === "ENOENT" || /not exist|ENOENT/i.test(String(err.message || err)))) return { ok: true, doc: {} };
-        return { ok: false, raw: null, err };
-      }
-      try {
-        const doc = JSON.parse(String(raw == null ? "" : raw).replace(/^\uFEFF/, ""));
-        if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("不是对象");
-        if (doc.annotations !== void 0 && !Array.isArray(doc.annotations)) throw new Error("annotations 不是数组");
-        if (doc.deleted !== void 0 && !Array.isArray(doc.deleted)) throw new Error("deleted 不是数组");
-        return { ok: true, doc };
-      } catch (err) {
-        return { ok: false, raw, err };
-      }
-    }
-    function appendNoteDanmaku({ adapter, plugin, app: explicitApp = null, notesPath, itemKey, text, videoT }) {
-      const body = String(text == null ? "" : text).trim();
-      if (!body) return Promise.resolve(null);
-      if (!adapter || typeof adapter.write !== "function" || typeof adapter.read !== "function") {
-        return Promise.reject(new Error("当前环境不支持写入批注文件"));
-      }
-      const targetApp = explicitApp || plugin && plugin.app || null;
-      return withNotesLock(targetApp, notesPath, async () => {
-        let disk = await readNotesDisk(adapter, notesPath);
-        if (!disk.ok) {
-          await waitMs(400);
-          disk = await readNotesDisk(adapter, notesPath);
-        }
-        if (!disk.ok) {
-          let backedUp = false, bak = notesPath + ".corrupt";
-          if (disk.raw != null) {
-            try {
-              if (typeof adapter.exists === "function" && await adapter.exists(bak) && await adapter.read(bak) !== disk.raw) {
-                bak = notesPath + ".corrupt-" + (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
-              }
-              await adapter.write(bak, String(disk.raw));
-              backedUp = true;
-            } catch {
-            }
-          }
-          const bakTip = backedUp ? "原文件已另存 notes.json.corrupt" : "原文件未改动（另存备份未成功）";
-          throw new Error(`这篇的批注文件读不了：${bakTip}，修好后再发，免得盖掉原来的批注`);
-        }
-        const d = disk.doc;
-        const mention = String(plugin?.settings?.annotateMention || "").trim();
-        const to_fable = !!mention && body.toLowerCase().startsWith("@" + mention.toLowerCase());
-        const nickname = String(plugin?.settings?.nickname || "");
-        const vt = Math.round(Math.max(0, Number(videoT) || 0) * 1e3) / 1e3;
-        const entry = {
-          id: newAnnotId(),
-          ts: (/* @__PURE__ */ new Date()).toISOString(),
-          text: body,
-          to_fable,
-          author: to_fable ? "" : nickname,
-          video_t: vt
-        };
-        const tomb = new Set(Array.isArray(d.deleted) ? d.deleted : []);
-        const out = (Array.isArray(d.annotations) ? d.annotations.slice() : []).filter((a) => a && !tomb.has(annotKey(a)));
-        out.push(entry);
-        out.sort((x, y) => String(x.ts || "").localeCompare(String(y.ts || "")));
-        const doc = { ...d, starred: !!d.starred, annotations: out };
-        if (tomb.size) doc.deleted = [...tomb].slice(-500);
-        await adapter.write(notesPath, JSON.stringify(doc, null, 2) + "\n");
-        try {
-          plugin?.dataWatcher?.pollOnce?.()?.catch?.(() => {
-          });
-        } catch {
-        }
-        return { entry, doc };
-      });
-    }
-    function ensureStyle(doc) {
-      if (!doc || !doc.head || typeof doc.getElementById === "function" && doc.getElementById(STYLE_ID)) return;
-      if (typeof doc.getElementById !== "function" && doc.head.querySelector && doc.head.querySelector("#" + STYLE_ID)) return;
-      const st = doc.createElement("style");
-      st.id = STYLE_ID;
-      st.textContent = CSS;
-      doc.head.appendChild(st);
-    }
-    var CSS = [
-      ".lb-dm-layer{position:absolute;inset:0;z-index:3;pointer-events:none;overflow:hidden;contain:strict;font-family:var(--lb-font-body);font-weight:700;line-height:1.25;}",
-      ".lb-dm-layer[hidden]{display:none!important;}",
-      ".lb-dm-item{position:absolute;left:0;top:0;white-space:pre;will-change:transform;user-select:none;text-shadow:1px 0 1px #000,-1px 0 1px #000,0 1px 1px #000,0 -1px 1px #000;}",
-      ".lb-dm-item.is-fixed{left:50%;}",
-      ".lb-dm-item.is-mine{box-shadow:0 0 0 1px rgb(255 255 255 / .9);border-radius:3px;padding:0 4px;}",
-      ".lb-dm-flash{position:absolute;left:12px;bottom:56px;z-index:5;pointer-events:none;padding:2px 10px;border-radius:var(--lb-radius-pill);background:rgb(0 0 0 / .6);color:#fff;font-family:var(--lb-font-body);font-size:var(--lb-fs-small);opacity:0;transition:opacity .2s;}",
-      ".is-lb-fullscreen .lb-dm-flash{bottom:68px;left:16px;}",
-      ".lb-dm-flash.is-on{opacity:1;}",
-      ".lb-dm-panel{position:absolute;left:8px;z-index:8;width:min(320px,calc(100% - 16px));box-sizing:border-box;padding:var(--lb-space-3);display:flex;flex-direction:column;gap:var(--lb-space-2);border:1px solid var(--lb-line);border-radius:var(--lb-radius);background:var(--lb-surface);color:var(--lb-ink);font-family:var(--lb-font-body);font-size:var(--lb-fs-small);box-shadow:0 6px 24px rgb(0 0 0 / .2);}",
-      ".lb-dm-panel[hidden]{display:none!important;}",
-      ".lb-dm-row{display:flex;align-items:center;gap:var(--lb-space-2);flex-wrap:wrap;}",
-      ".lb-dm-label{flex:0 0 4.5em;color:var(--lb-muted);}",
-      '.lb-dm-row input[type="range"]{flex:1;min-width:90px;margin:0;}',
-      ".lb-dm-val{min-width:3.2em;text-align:right;font-variant-numeric:tabular-nums;}",
-      ".lb-dm-seg{display:flex;flex-wrap:wrap;gap:4px;}",
-      ".lb-dm-panel button{height:24px;padding:0 9px;border:1px solid var(--lb-line);border-radius:var(--lb-radius-pill);background:transparent;box-shadow:none;color:var(--lb-muted);font:inherit;cursor:pointer;}",
-      '.lb-dm-panel button[aria-pressed="true"]{background:var(--lb-accent);border-color:var(--lb-accent);color:var(--lb-surface);}',
-      ".lb-dm-panel .lb-dm-close{align-self:flex-end;}",
-      ".lb-dm-tip,.lb-dm-count{margin:0;color:var(--lb-muted);line-height:1.5;}",
-      // 高级弹幕：多行照原样（\n 换行），左上角对齐它写的坐标
-      ".lb-dm-item.is-adv{line-height:1.15;}",
-      // 1104 作者（参考 B 站播放器底栏）：「弹幕」「弹幕设置」是两个电视形图标——框里一个「弹」，右下角小角标：开关关着 = ⊘，设置 = 齿轮；颜色跟工具行的字
-      ".xhs-note .lb-media-tools button.lb-dm-icobtn,.lb-player-tools button.lb-dm-icobtn{display:inline-flex;align-items:center;justify-content:center;width:38px;min-width:0;padding:0 6px!important;color:#fff;}",
-      ".lb-dm-ico{position:relative;display:inline-block;width:24px;height:19px;box-sizing:border-box;margin-top:3px;border:2px solid currentColor;border-radius:5px;}",
-      '.lb-dm-ico::before{content:"弹";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:700 11px/1 var(--lb-font-body);}',
-      '.lb-dm-ico::after{content:"";position:absolute;right:-7px;bottom:-6px;width:12px;height:12px;box-sizing:border-box;border-radius:50%;background:#000;color:inherit;display:flex;align-items:center;justify-content:center;font:700 10px/1 var(--lb-font-body);}',
-      '.lb-dm-toggle[aria-pressed="true"] .lb-dm-ico::after{display:none;}',
-      '.lb-dm-toggle[aria-pressed="false"] .lb-dm-ico{opacity:.7;}',
-      '.lb-dm-toggle[aria-pressed="false"] .lb-dm-ico::after{border:1.6px solid currentColor;background:#000 linear-gradient(45deg,transparent 43%,currentColor 43%,currentColor 57%,transparent 57%);}',
-      '.lb-dm-menu .lb-dm-ico::after{content:"⚙";font-size:11px;}',
-      // 1219：全屏底部感应发弹幕框（非全屏隐藏，不与笔记左栏批注框重复；全屏下移或按 Enter 浮出）
-      ".lb-dm-fsbox{display:none!important;}",
-      ".is-lb-fullscreen .lb-dm-fsbox{display:inline-flex!important;align-items:center;flex:1 1 200px;min-width:130px;max-width:460px;height:32px;margin:0 4px 0 2px;padding:0 3px 0 12px;box-sizing:border-box;border-radius:var(--lb-radius-pill,999px);background:rgb(255 255 255 / .13);border:1px solid rgb(255 255 255 / .18);order:3;transition:background-color .15s,border-color .15s;}",
-      ".is-lb-fullscreen .lb-dm-fsbox:focus-within{background:rgb(255 255 255 / .2);border-color:rgb(255 255 255 / .45);}",
-      ".is-lb-fullscreen .lb-dm-fsfield{flex:1 1 auto;min-width:72px;height:28px;padding:0 6px 0 0;border:0!important;outline:none!important;box-shadow:none!important;background:transparent!important;color:#fff!important;font:var(--lb-fs-body,13px)/1.2 var(--lb-font-body,sans-serif);}",
-      ".is-lb-fullscreen .lb-dm-fsfield::placeholder{color:rgb(255 255 255 / .62);}",
-      ".is-lb-fullscreen .lb-dm-fsbtn{flex:0 0 auto;height:26px!important;padding:0 12px!important;border:0!important;border-radius:var(--lb-radius-pill,999px)!important;background:rgb(255 255 255 / .22)!important;color:#fff!important;font:600 var(--lb-fs-small,12px)/1 var(--lb-font-body,sans-serif)!important;cursor:pointer;transition:background-color .15s;}",
-      ".is-lb-fullscreen .lb-dm-fsbtn:hover{background:rgb(255 255 255 / .34)!important;}",
-      ".is-lb-fullscreen .lb-dm-fsbtn[hidden]{display:none!important;}",
-      ".is-lb-fullscreen .lb-dm-fsretry{margin-right:4px;background:rgb(255 180 70 / .35)!important;}",
-      ".is-lb-fullscreen .lb-dm-fsbtn:disabled{opacity:.5;cursor:default;}",
-      ".is-lb-fullscreen .lb-dm-toggle{order:1;}",
-      ".is-lb-fullscreen .lb-dm-menu{order:2;}",
-      ".is-lb-fullscreen .lb-dm-panel{top:auto!important;bottom:112px!important;left:clamp(16px,calc(50% - 220px),calc(100% - 336px))!important;right:auto!important;z-index:14;}",
-      "@media (max-width: 720px){.is-lb-fullscreen .lb-dm-fsbox{flex:1 1 100%;max-width:none;order:-1;margin:0 0 4px 0;}}",
-      "@media print{.lb-dm-layer,.lb-dm-panel,.lb-dm-flash,.lb-dm-fsbox{display:none!important;}}"
-    ].join("\n");
-    function makeMeasure(doc, layer) {
-      let ctx = null, family = null;
-      try {
-        const c = doc.createElement("canvas");
-        ctx = c && typeof c.getContext === "function" ? c.getContext("2d") : null;
-      } catch {
-        ctx = null;
-      }
-      if (!ctx || typeof ctx.measureText !== "function") return estimateWidth;
-      return (text, px) => {
-        if (family === null) {
-          family = "sans-serif";
-          try {
-            const win = doc.defaultView;
-            const f = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(layer).fontFamily : "";
-            if (f) family = f;
-          } catch {
-          }
-        }
-        ctx.font = `700 ${px}px ${family}`;
-        const w = ctx.measureText(String(text)).width;
-        return Number.isFinite(w) && w > 0 ? Math.ceil(w) + 2 : estimateWidth(text, px);
-      };
-    }
-    function icoBtn(doc, cls, label) {
-      const b = doc.createElement("button");
-      b.type = "button";
-      b.className = cls + " lb-dm-icobtn";
-      b.setAttribute("aria-label", label);
-      const ico = doc.createElement("span");
-      ico.className = "lb-dm-ico";
-      ico.setAttribute("aria-hidden", "true");
-      b.appendChild(ico);
-      const t = doc.createElement("span");
-      t.className = "lb-visually-hidden";
-      t.textContent = label;
-      b.appendChild(t);
-      return b;
-    }
-    function btn(doc, cls, text) {
-      const b = doc.createElement("button");
-      b.type = "button";
-      b.className = cls;
-      b.textContent = text;
-      return b;
-    }
-    function div(doc, cls, text) {
-      const d = doc.createElement("div");
-      if (cls) d.className = cls;
-      if (text != null) d.textContent = text;
-      return d;
-    }
-    var PREVIEW_K_MIN = 0.46;
-    function previewSettings(s) {
-      return { ...s, area: 0.5, scale: 1, block: { ...s.block, bottom: true } };
-    }
-    async function attach({ plugin, media, video, note = null, bar = null, itemId = "", notice = null, preview = false } = {}) {
-      if (!plugin || !media || !video) return null;
-      const srcOf = () => video.currentSrc || typeof video.getAttribute === "function" && video.getAttribute("src") || video.src || "";
-      const sid = sourceIdOf(itemId, srcOf());
-      if (!sid) return null;
-      const adapter = plugin.app && plugin.app.vault && plugin.app.vault.adapter;
-      if (!adapter || typeof adapter.read !== "function") return null;
-      if (media.__lbDanmaku && media.__lbDanmaku.sid === sid) return media.__lbDanmaku;
-      const attachToken = Symbol("lb-dm-attach");
-      media.__lbDanmakuPending = attachToken;
-      const archivePath = (sub) => typeof plugin.archivePath === "function" ? plugin.archivePath(sub) : typeof plugin.lbPath === "function" ? plugin.lbPath(archiveLayout.archivePath(plugin.archiveDir, sub)) : archiveLayout.archivePath(plugin.archiveDir, sub);
-      const base = archivePath(`bilibili/${sid}`);
-      const meta = await readJson(adapter, base + "/meta.json");
-      if (!meta || meta.source && meta.source !== "bilibili") return null;
-      const say = (msg, kind) => {
-        try {
-          if (typeof plugin.notify === "function") {
-            plugin.notify(msg, { kind });
-            return;
-          }
-        } catch {
-        }
-        try {
-          if (typeof notice === "function") notice(msg);
-        } catch {
-        }
-      };
-      let orig = [], origState = "none", origError = "";
-      const ver = Number(meta.current_version) || 0;
-      if (ver > 0) {
-        const vdir = `raw/v${String(ver).padStart(4, "0")}`;
-        const manifest = await readJson(adapter, `${base}/${vdir}/manifest.json`);
-        const entry = manifest && Array.isArray(manifest.media) ? manifest.media.find((m) => m && m.role === "danmaku" && m.download_status === "ok" && typeof m.file === "string") : null;
-        if (entry && !/(^|\/)\.\.(\/|$)/.test(entry.file)) {
-          const file = `${base}/${entry.file}`, key = file + "#" + (entry.sha256 || entry.bytes || "");
-          try {
-            if (xmlCache.has(key)) {
-              orig = xmlCache.get(key);
-              xmlCache.delete(key);
-              xmlCache.set(key, orig);
-            } else {
-              orig = parseXml(await adapter.read(file));
-              xmlCache.set(key, orig);
-              while (xmlCache.size > 12) xmlCache.delete(xmlCache.keys().next().value);
-            }
-            origState = "ok";
-          } catch (e) {
-            origState = "failed";
-            origError = e && e.message || String(e);
-            console.error("[lb] 原弹幕没读出来", e);
-          }
-        }
-      }
-      const notesPath = `${base}/${NOTES_FILE}`;
-      const itemKey = String(meta.item_id || "bili-" + sid);
-      const notesDoc = await readNotes(adapter, notesPath);
-      if (notesDoc.broken) console.error("[lb] " + notesPath + " 读不懂，先不播批注弹幕");
-      const mine = notesDoc.items;
-      if (media.isConnected === false || video.isConnected === false) return null;
-      if (media.__lbDanmakuPending !== attachToken) return null;
-      if (media.__lbDanmaku) return media.__lbDanmaku.sid === sid ? media.__lbDanmaku : null;
-      const doc = media.ownerDocument;
-      const win = doc && doc.defaultView || (typeof window !== "undefined" ? window : null);
-      const rafFn = win && typeof win.requestAnimationFrame === "function" ? (f) => win.requestAnimationFrame(f) : (f) => setTimeout(() => f(Date.now()), 16);
-      const cafFn = win && typeof win.cancelAnimationFrame === "function" ? (id) => win.cancelAnimationFrame(id) : (id) => clearTimeout(id);
-      const nowMs = () => typeof performance !== "undefined" && performance && typeof performance.now === "function" ? performance.now() : Date.now();
-      ensureStyle(doc);
-      const slide = typeof video.closest === "function" && video.closest(".lb-slide") || video.parentElement || media;
-      const layer = div(doc, "lb-dm-layer");
-      layer.setAttribute("aria-hidden", "true");
-      slide.appendChild(layer);
-      const flash = div(doc, "lb-dm-flash");
-      slide.appendChild(flash);
-      const engine = new Engine(layer, { measure: makeMeasure(doc, layer), kMin: preview ? PREVIEW_K_MIN : 0.55 });
-      engine.setItems((preview ? orig.filter((d) => d && d.mode !== "adv") : orig).concat(mine));
-      let fsBox = null, fsField = null, fsBtn = null, fsRetryBtn = null, fsVtStamp = null, fsComposing = false, fsInFlight = 0;
-      const failedDrafts = [];
-      if (bar && !preview) {
-        fsBox = div(doc, "lb-dm-fsbox");
-        fsField = doc.createElement("input");
-        fsField.type = "text";
-        fsField.className = "lb-dm-fsfield";
-        fsField.placeholder = "发弹幕…";
-        fsField.autocomplete = "off";
-        fsField.setAttribute("aria-label", "发弹幕");
-        fsRetryBtn = btn(doc, "lb-dm-fsbtn lb-dm-fsretry", "重发");
-        fsRetryBtn.hidden = true;
-        fsBtn = btn(doc, "lb-dm-fsbtn", "发送");
-        fsBox.appendChild(fsField);
-        fsBox.appendChild(fsRetryBtn);
-        fsBox.appendChild(fsBtn);
-        bar.appendChild(fsBox);
-      }
-      const toggleBtn = icoBtn(doc, "lb-dm-toggle", "弹幕");
-      const menuBtn = icoBtn(doc, "lb-dm-menu", "弹幕设置");
-      if (bar) {
-        bar.appendChild(toggleBtn);
-        bar.appendChild(menuBtn);
-      }
-      const panel = div(doc, "lb-dm-panel");
-      panel.hidden = true;
-      panel.setAttribute("role", "dialog");
-      panel.setAttribute("aria-label", "弹幕设置");
-      const row = (label) => {
-        const r = div(doc, "lb-dm-row");
-        r.appendChild(div(doc, "lb-dm-label", label));
-        panel.appendChild(r);
-        return r;
-      };
-      const range = (label, min, max, step, key, toVal, fromVal) => {
-        const r = row(label);
-        const input = doc.createElement("input");
-        input.type = "range";
-        input.min = String(min);
-        input.max = String(max);
-        input.step = String(step);
-        input.setAttribute("aria-label", label);
-        const val = div(doc, "lb-dm-val");
-        r.appendChild(input);
-        r.appendChild(val);
-        input.addEventListener("input", () => {
-          setSetting({ [key]: fromVal(input.value) }, false);
-        });
-        input.addEventListener("change", () => {
-          setSetting({ [key]: fromVal(input.value) }, true);
-        });
-        return { sync: (s) => {
-          input.value = String(toVal(s[key]));
-          val.textContent = Math.round(s[key] * 100) + "%";
-        }, input };
-      };
-      const seg = (label, list, key) => {
-        const r = row(label), box = div(doc, "lb-dm-seg");
-        r.appendChild(box);
-        const bs = list.map(([v, text]) => {
-          const b = btn(doc, "lb-dm-opt", text);
-          b.addEventListener("click", () => setSetting({ [key]: v }, true));
-          box.appendChild(b);
-          return [v, b];
-        });
-        return { sync: (s) => {
-          for (const [v, b] of bs) b.setAttribute("aria-pressed", String(s[key] === v));
-        }, buttons: bs };
-      };
-      const ctlOpacity = range("透明度", 10, 100, 5, "opacity", (v) => Math.round(v * 100), (x) => Number(x) / 100);
-      const ctlScale = range("字号", 50, 200, 10, "scale", (v) => Math.round(v * 100), (x) => Number(x) / 100);
-      const ctlArea = seg("显示区域", AREAS, "area");
-      const ctlSpeed = seg("滚动速度", SPEEDS, "speed");
-      const blockRow = row("屏蔽"), blockBox = div(doc, "lb-dm-seg");
-      blockRow.appendChild(blockBox);
-      const blockBtns = BLOCKS.map(([k, text]) => {
-        const b = btn(doc, "lb-dm-opt", text);
-        b.addEventListener("click", () => {
-          const cur = settingsOf(plugin);
-          setSetting({ block: { ...cur.block, [k]: !cur.block[k] } }, true);
-        });
-        blockBox.appendChild(b);
-        return [k, b];
-      });
-      const count = doc.createElement("p");
-      count.className = "lb-dm-count";
-      panel.appendChild(count);
-      const tip = doc.createElement("p");
-      tip.className = "lb-dm-tip";
-      tip.textContent = "点一下画面再按 D 开关弹幕（全屏里也能按，或点工具行的「弹」图标）。自己的弹幕 = 视频下面「发弹幕」框里发的，带细框飘，只存在本机，不会发到 B 站。";
-      panel.appendChild(tip);
-      const closeBtn = btn(doc, "lb-dm-close", "收起");
-      panel.appendChild(closeBtn);
-      media.appendChild(panel);
-      let raf = 0, lastVt = -1, baseVt = 0, baseNow = 0, flashTimer = null, destroyed = false, ro = null;
-      const alive = () => !destroyed && media.isConnected !== false && video.isConnected !== false;
-      const curTime = () => Math.max(0, Number(video.currentTime) || 0);
-      const stopLoop = () => {
-        if (raf) {
-          cafFn(raf);
-          raf = 0;
-        }
-      };
-      const loop = (now) => {
-        raf = 0;
-        if (!alive()) {
-          ctl.destroy();
-          return;
-        }
-        if (!settingsOf(plugin).on || video.paused || video.ended) return;
-        now = typeof now === "number" ? now : nowMs();
-        const vt = curTime();
-        if (vt !== lastVt) {
-          lastVt = vt;
-          baseVt = vt;
-          baseNow = now;
-        }
-        let t = baseVt + Math.min(0.25, Math.max(0, now - baseNow) / 1e3 * (Number(video.playbackRate) || 1));
-        if (t < engine.t && t > engine.t - 0.2) t = engine.t;
-        engine.frame(t);
-        raf = rafFn(loop);
-      };
-      const startLoop = () => {
-        if (!raf && alive() && settingsOf(plugin).on && !video.paused) {
-          lastVt = -1;
-          raf = rafFn(loop);
-        }
-      };
-      const syncTo = () => {
-        if (settingsOf(plugin).on) {
-          engine.reset(curTime());
-          lastVt = -1;
-        }
-      };
-      const measureLayer = () => {
-        if (typeof slide.getBoundingClientRect !== "function") return;
-        const r = slide.getBoundingClientRect();
-        if (r && r.width > 0 && r.height > 0) {
-          engine.t = curTime();
-          engine.resize(r.width, r.height);
-        }
-      };
-      const showFlash = (text) => {
-        flash.textContent = text;
-        flash.classList.add("is-on");
-        clearTimeout(flashTimer);
-        flashTimer = setTimeout(() => flash.classList.remove("is-on"), 1400);
-      };
-      const updateCount = () => {
-        const nMine = engine.items.reduce((n, d) => n + (d.mine ? 1 : 0), 0);
-        const head = origState === "ok" ? `原弹幕 ${orig.length} 条` : origState === "failed" ? `原弹幕没读出来（${origError}）` : "这条视频没存下原弹幕";
-        count.textContent = `${head} · 我的批注弹幕 ${nMine} 条` + (notesDoc.broken ? `（${NOTES_FILE} 读不懂，先没播）` : "");
-      };
-      const placePanel = () => {
-        if (!bar || typeof media.getBoundingClientRect !== "function" || typeof bar.getBoundingClientRect !== "function") return;
-        const mr = media.getBoundingClientRect(), br = bar.getBoundingClientRect();
-        if (!(mr.height > 0)) return;
-        if (br.top - mr.top > mr.height / 2) {
-          panel.style.top = "";
-          panel.style.bottom = Math.max(0, mr.bottom - br.top + 6) + "px";
-        } else {
-          panel.style.bottom = "";
-          panel.style.top = Math.max(0, br.bottom - mr.top + 6) + "px";
-        }
-      };
-      const onDocDown = (e) => {
-        const t = e && e.target;
-        if (panel.hidden || !t || panel.contains(t) || menuBtn.contains(t) || e.composedPath?.()[0]?.closest?.("#btn-dm-cfg")) return;
-        closePanel();
-      };
-      const openPanel = () => {
-        applySettings();
-        placePanel();
-        panel.hidden = false;
-        menuBtn.setAttribute("aria-expanded", "true");
-        doc.addEventListener("pointerdown", onDocDown, true);
-      };
-      const closePanel = () => {
-        if (panel.hidden) return;
-        panel.hidden = true;
-        menuBtn.setAttribute("aria-expanded", "false");
-        doc.removeEventListener("pointerdown", onDocDown, true);
-        media.__lbFsScheduleHide?.(1500);
-      };
-      function applySettings() {
-        if (!alive()) {
-          ctl.destroy();
-          return;
-        }
-        const s = settingsOf(plugin);
-        layer.style.opacity = String(s.opacity);
-        layer.hidden = !s.on;
-        media.classList.toggle("lb-dm-off", !s.on);
-        toggleBtn.setAttribute("aria-pressed", String(s.on));
-        toggleBtn.setAttribute("aria-label", s.on ? "弹幕：开（点一下关；也可按 D）" : "弹幕：关（点一下开；也可按 D）");
-        const wasOn = ctl.on;
-        ctl.on = s.on;
-        engine.setSettings(preview ? previewSettings(s) : s);
-        if (s.on) {
-          if (!wasOn) syncTo();
-          startLoop();
-        } else {
-          stopLoop();
-          engine.clear();
-        }
-        ctlOpacity.sync(s);
-        ctlScale.sync(s);
-        ctlArea.sync(s);
-        ctlSpeed.sync(s);
-        for (const [k, b] of blockBtns) b.setAttribute("aria-pressed", String(s.block[k]));
-        updateCount();
-      }
-      async function setSetting(patch, save) {
-        const s = plugin.settings || (plugin.settings = {});
-        const prev = settingsOf(plugin);
-        const next = normalizeSettings({ ...prev, ...patch, block: { ...prev.block, ...patch.block || {} } });
-        s.media = { ...s.media || {}, danmaku: next };
-        broadcast();
-        if (!save) return true;
-        try {
-          if (typeof plugin.markSettingDirty === "function") plugin.markSettingDirty("media");
-          if (typeof plugin.saveSettings === "function") await plugin.saveSettings();
-          return true;
-        } catch (e) {
-          const cur = plugin.settings || s;
-          cur.media = { ...cur.media || {}, danmaku: prev };
-          broadcast();
-          say("没保存上，开关已拨回原来的位置：" + (e && e.message || e), "error");
-          return false;
-        }
-      }
-      const toggle = async (fromKey) => {
-        const on = !settingsOf(plugin).on;
-        const p = setSetting({ on }, true);
-        if (fromKey) showFlash(on ? "弹幕：开（再按 D 关）" : "弹幕：关（再按 D 开）");
-        return p;
-      };
-      const justSentIds = /* @__PURE__ */ new Set();
-      function setMine(next) {
-        const cur = new Map(engine.items.filter((d) => d.mine).map((d) => [d.id, d]));
-        const now = curTime(), on = settingsOf(plugin).on;
-        const fresh = [];
-        for (const d of next) {
-          const forced = justSentIds.has(d.id);
-          if (forced) justSentIds.delete(d.id);
-          const old = cur.get(d.id);
-          if (old && old.text === d.text && old.time === d.time) {
-            cur.delete(d.id);
-            continue;
-          }
-          if (old) {
-            engine.removeItem(old);
-            cur.delete(d.id);
-          } else if (on && (forced || Math.abs(d.time - now) <= 3)) {
-            fresh.push(d);
-            continue;
-          }
-          const idx = upperBound(engine.items, d.time);
-          engine.items.splice(idx, 0, d);
-          if (idx <= engine.next) engine.next++;
-          if (on && old && d.time <= engine.t && engine.t - d.time < engine.dur) engine.emit(d, d.time);
-        }
-        for (const old of cur.values()) engine.removeItem(old);
-        for (const d of fresh) {
-          if (Math.abs(engine.t - now) > 0.25) engine.reset(now);
-          engine.insertNow(d, now);
-        }
-        if (on && video.paused) engine.place(engine.t);
-        updateCount();
-      }
-      const ws = plugin.app && plugin.app.workspace;
-      let wsRef = null;
-      if (ws && typeof ws.on === "function") {
-        wsRef = ws.on(ANNOT_EVENT, (id, data) => {
-          if (String(id || "") !== itemKey || !alive()) return;
-          try {
-            setMine(annotationItems(data));
-          } catch (e) {
-            console.error("[lb] 批注弹幕没换上", e);
-          }
-        });
-      }
-      async function send(rawText, vtOverride = null) {
-        const body = String(rawText == null ? "" : rawText).trim();
-        if (!body) return null;
-        const vt = vtOverride != null && Number.isFinite(Number(vtOverride)) ? Number(vtOverride) : curTime();
-        const res = await appendNoteDanmaku({ adapter, plugin, notesPath, itemKey, text: body, videoT: vt });
-        if (!res || !alive()) return res;
-        notesDoc.broken = false;
-        justSentIds.add(res.entry.id);
-        const payload = { annotations: res.doc.annotations, deleted: Array.isArray(res.doc.deleted) ? res.doc.deleted : [] };
-        if (ws && typeof ws.trigger === "function") {
-          try {
-            ws.trigger(ANNOT_EVENT, itemKey, payload);
-          } catch (e) {
-            console.error("[lb] 弹幕事件广播出错", e);
-          }
-        }
-        if (justSentIds.has(res.entry.id)) setMine(annotationItems(payload));
-        showFlash(settingsOf(plugin).on ? "已发送弹幕" : "已发送弹幕（当前隐藏，按 D 显示）");
-        return res.entry;
-      }
-      function syncRetryUi() {
-        if (!fsRetryBtn) return;
-        fsRetryBtn.hidden = failedDrafts.length === 0;
-        if (failedDrafts.length > 0) fsRetryBtn.textContent = failedDrafts.length > 1 ? `重发(${failedDrafts.length})` : "重发";
-      }
-      function popFailedToField() {
-        if (!fsField || !failedDrafts.length || String(fsField.value || "").trim()) return false;
-        const item = failedDrafts.shift();
-        syncRetryUi();
-        fsField.value = item.raw;
-        fsVtStamp = item.vt;
-        return true;
-      }
-      async function retryFailed() {
-        if (!failedDrafts.length) return null;
-        if (!String(fsField?.value || "").trim()) {
-          popFailedToField();
-          return submitFs();
-        }
-        const batch = failedDrafts.splice(0, failedDrafts.length);
-        syncRetryUi();
-        fsInFlight++;
-        if (fsRetryBtn) fsRetryBtn.disabled = true;
-        try {
-          for (let i = 0; i < batch.length; i++) {
-            try {
-              await send(batch[i].body, batch[i].vt);
-            } catch (err) {
-              failedDrafts.unshift(...batch.slice(i));
-              syncRetryUi();
-              say(`重发仍失败（暂存 ${failedDrafts.length} 条未丢，点「重发」可再试）：` + (err && err.message || err), "error");
-              return null;
-            }
-          }
-          syncRetryUi();
-          return true;
-        } finally {
-          fsInFlight = Math.max(0, fsInFlight - 1);
-          if (fsRetryBtn) fsRetryBtn.disabled = false;
-        }
-      }
-      async function submitFs() {
-        if (!fsField) return null;
-        const submittedRaw = String(fsField.value || "");
-        const body = submittedRaw.trim();
-        if (!body) {
-          if (failedDrafts.length) return retryFailed();
-          try {
-            fsField.blur?.();
-          } catch {
-          }
-          media.__lbFsSleepDock?.();
-          return null;
-        }
-        const vt = fsVtStamp != null ? fsVtStamp : curTime();
-        fsField.value = "";
-        fsVtStamp = null;
-        fsInFlight++;
-        if (fsBtn) fsBtn.disabled = true;
-        try {
-          const entry = await send(body, vt);
-          const hasNewInput = !!String(fsField.value || "").trim();
-          if (!hasNewInput && !failedDrafts.length && fsInFlight <= 1) {
-            try {
-              fsField.blur?.();
-            } catch {
-            }
-            media.__lbFsScheduleHide?.(1200);
-          } else if (!hasNewInput && failedDrafts.length && fsInFlight <= 1) {
-            popFailedToField();
-          }
-          return entry;
-        } catch (err) {
-          const errMsg = err && err.message || err;
-          if (!String(fsField.value || "").trim()) {
-            fsField.value = submittedRaw;
-            fsVtStamp = vt;
-            say("弹幕没发出去，内容还在输入框里：" + errMsg, "error");
-          } else {
-            failedDrafts.push({ raw: submittedRaw, body, vt });
-            syncRetryUi();
-            say(`上一条弹幕没发出去，已暂存（共 ${failedDrafts.length} 条，点「重发」或发完当前条后自动回填）：` + errMsg, "error");
-          }
-          return null;
-        } finally {
-          fsInFlight = Math.max(0, fsInFlight - 1);
-          if (fsBtn) fsBtn.disabled = fsInFlight > 0;
-        }
-      }
-      if (fsField && fsBtn) {
-        fsField.addEventListener("focus", () => {
-          if (!String(fsField.value || "").trim() || fsVtStamp == null) fsVtStamp = curTime();
-        });
-        fsField.addEventListener("input", () => {
-          if (!String(fsField.value || "").trim()) fsVtStamp = null;
-          else if (fsVtStamp == null) fsVtStamp = curTime();
-        });
-        fsField.addEventListener("compositionstart", () => {
-          fsComposing = true;
-        });
-        fsField.addEventListener("compositionend", () => {
-          fsComposing = false;
-        });
-        fsField.addEventListener("keydown", (e) => {
-          if (!e) return;
-          if (e.isComposing || fsComposing || e.keyCode === 229) {
-            e.stopPropagation?.();
-            return;
-          }
-          if (e.key === "Enter") {
-            e.preventDefault?.();
-            e.stopPropagation?.();
-            submitFs();
-            return;
-          }
-          if (e.key === "Escape" || e.key === "Esc") {
-            e.preventDefault?.();
-            e.stopPropagation?.();
-            try {
-              fsField.blur?.();
-            } catch {
-            }
-            media.__lbFsSleepDock?.();
-            return;
-          }
-          e.stopPropagation?.();
-        });
-        fsBtn.addEventListener("pointerdown", (e) => {
-          e?.preventDefault?.();
-        });
-        fsBtn.addEventListener("click", (e) => {
-          e?.preventDefault?.();
-          e?.stopPropagation?.();
-          submitFs();
-        });
-        if (fsRetryBtn) {
-          fsRetryBtn.addEventListener("pointerdown", (e) => {
-            e?.preventDefault?.();
-          });
-          fsRetryBtn.addEventListener("click", (e) => {
-            e?.preventDefault?.();
-            e?.stopPropagation?.();
-            retryFailed();
-          });
-        }
-      }
-      const onKey = (e) => {
-        if (!alive()) {
-          ctl.destroy();
-          return;
-        }
-        if (!e || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-        const t = e.target;
-        const fs2 = doc && doc.fullscreenElement === media || media.classList.contains("is-lb-fullscreen");
-        if ((e.key === "Escape" || e.key === "Esc") && !panel.hidden) {
-          if (fs2 || t && (panel.contains(t) || media.contains(t))) {
-            e.preventDefault();
-            e.stopPropagation?.();
-            closePanel();
-            if (!fs2) menuBtn.focus?.();
-            return;
-          }
-        }
-        const inEditable = !!(t && typeof t.closest === "function" && t.closest('input, textarea, select, [contenteditable="true"], .cm-editor'));
-        if (inEditable) return;
-        if (fs2 && e.key === "Enter" && fsField && !(t && typeof t.closest === "function" && t.closest("button, a, summary"))) {
-          e.preventDefault();
-          e.stopPropagation?.();
-          if (typeof media.__lbFsWakeDock === "function") media.__lbFsWakeDock({ focusInput: true });
-          else {
-            media.classList.add("lb-fs-dock-on");
-            try {
-              fsField.focus?.();
-            } catch {
-            }
-          }
-          return;
-        }
-        if (e.key !== "d" && e.key !== "D") return;
-        const inMedia = !!(t && typeof media.contains === "function" && media.contains(t));
-        if (!inMedia && !fs2) return;
-        e.preventDefault();
-        toggle(true);
-      };
-      doc.addEventListener("keydown", onKey);
-      const blurAfterMouse = (b, e) => {
-        if (e && e.detail && typeof b.blur === "function") b.blur();
-      };
-      toggleBtn.addEventListener("click", (e) => {
-        blurAfterMouse(toggleBtn, e);
-        toggle(false);
-      });
-      menuBtn.addEventListener("click", (e) => {
-        blurAfterMouse(menuBtn, e);
-        if (panel.hidden) openPanel();
-        else closePanel();
-      });
-      closeBtn.addEventListener("click", () => closePanel());
-      const onPlay = () => {
-        lastVt = -1;
-        startLoop();
-      };
-      const onPause = () => {
-        stopLoop();
-        if (settingsOf(plugin).on) engine.place(engine.t);
-      };
-      const onSeeked = () => {
-        syncTo();
-        if (!video.paused) startLoop();
-      };
-      const onReset = () => {
-        engine.t = 0;
-        syncTo();
-      };
-      video.addEventListener("play", onPlay);
-      video.addEventListener("playing", onPlay);
-      video.addEventListener("pause", onPause);
-      video.addEventListener("ended", onPause);
-      video.addEventListener("seeked", onSeeked);
-      video.addEventListener("emptied", onReset);
-      const RO = win && win.ResizeObserver;
-      if (typeof RO === "function") {
-        try {
-          ro = new RO(() => measureLayer());
-          ro.observe(slide);
-        } catch {
-          ro = null;
-        }
-      }
-      const ctl = {
-        sid,
-        itemId: itemKey,
-        media,
-        video,
-        layer,
-        panel,
-        fsBox,
-        fsField,
-        fsBtn,
-        fsRetryBtn,
-        failedDrafts,
-        toggleBtn,
-        menuBtn,
-        engine,
-        on: false,
-        applySettings,
-        setSetting,
-        toggle,
-        setMine,
-        send,
-        retryFailed,
-        openPanel,
-        closePanel,
-        get origState() {
-          return origState;
-        },
-        // 测试用：不等 rAF，按给定时间画一帧
-        tick(t) {
-          engine.frame(t);
-        },
-        destroy() {
-          if (destroyed) return;
-          destroyed = true;
-          cinema?.();
-          stopLoop();
-          clearTimeout(flashTimer);
-          try {
-            if (ro) ro.disconnect();
-          } catch {
-          }
-          try {
-            if (wsRef && ws && typeof ws.offref === "function") ws.offref(wsRef);
-          } catch {
-          }
-          doc.removeEventListener("keydown", onKey);
-          doc.removeEventListener("pointerdown", onDocDown, true);
-          for (const [t, fn] of [["play", onPlay], ["playing", onPlay], ["pause", onPause], ["ended", onPause], ["seeked", onSeeked], ["emptied", onReset]]) video.removeEventListener(t, fn);
-          engine.clear();
-          for (const el of [layer, flash, panel, fsBox, toggleBtn, menuBtn]) {
-            try {
-              if (el) el.remove();
-            } catch {
-            }
-          }
-          media.classList.remove("lb-dm-off");
-          if (media.__lbDanmaku === ctl) media.__lbDanmaku = null;
-          if (media.__lbDanmakuPending === attachToken) media.__lbDanmakuPending = null;
-          live.delete(ctl);
-        }
-      };
-      media.__lbDanmaku = ctl;
-      const cinema = fsBox && doc.defaultView?.MutationObserver && require_bili_hud()({
-        media,
-        video,
-        bar,
-        ctl,
-        plugin,
-        meta,
-        panel,
-        say,
-        readStar: async () => !!(await readNotesDisk(adapter, notesPath)).doc?.starred
-      });
-      live.add(ctl);
-      measureLayer();
-      applySettings();
-      return ctl;
-    }
-    function broadcast() {
-      for (const c of [...live]) {
-        if (c.media.isConnected === false) {
-          c.destroy();
-          continue;
-        }
-        try {
-          c.applySettings();
-        } catch (e) {
-          console.error("[lb] 弹幕设置没换上", e);
-        }
-      }
-    }
-    function destroyAll() {
-      for (const c of [...live]) c.destroy();
-      xmlCache.clear();
-    }
-    module2.exports = {
-      attach,
-      appendNoteDanmaku,
-      previewSettings,
-      PREVIEW_K_MIN,
-      destroyAll,
-      broadcast,
-      normalizeSettings,
-      parseXml,
-      parseAdv,
-      sourceIdOf,
-      annotationItems,
-      readNotes,
-      Engine,
-      controllers: live,
-      DEFAULTS,
-      AREAS,
-      SPEEDS,
-      NOTES_FILE,
-      ANNOT_EVENT,
-      ADV_MAX,
-      AWAKE_MS,
-      SCROLL_SEC,
-      FIX_SEC,
-      MAX_LIVE,
-      estimateWidth,
-      lowerBound,
-      upperBound
-    };
-  }
-});
-
 // obsidian-plugins/link-brain-actions/media-nav.js
 var require_media_nav = __commonJS({
   "obsidian-plugins/link-brain-actions/media-nav.js"(exports2, module2) {
@@ -4981,6 +2018,3004 @@ var require_media_nav = __commonJS({
   }
 });
 
+// obsidian-plugins/link-brain-actions/bili-hud.js
+var require_bili_hud = __commonJS({
+  "obsidian-plugins/link-brain-actions/bili-hud.js"(exports2, module2) {
+    var DM_SVG_ON = `
+        <path d="M8.5 3.6 10.8 6M15.5 3.6 13.2 6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
+        <path d="M19.5 11.4V8.6A2.6 2.6 0 0 0 16.9 6H6.6A2.6 2.6 0 0 0 4 8.6v7.8A2.6 2.6 0 0 0 6.6 19h5.6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
+        <text x="11.2" y="15.2" text-anchor="middle" fill="currentColor" font-size="9.5" font-weight="700" font-family="-apple-system,PingFang SC,Microsoft YaHei,sans-serif">弹</text>
+        <circle cx="17.6" cy="17.4" r="3.6" fill="currentColor"/>
+        <path d="M16 17.4l1.1 1.1 2.2-2.2" stroke="#111" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      `;
+    var DM_SVG_OFF = `
+        <path d="M8.5 3.6 10.8 6M15.5 3.6 13.2 6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
+        <path d="M19.5 11.4V8.6A2.6 2.6 0 0 0 16.9 6H6.6A2.6 2.6 0 0 0 4 8.6v7.8A2.6 2.6 0 0 0 6.6 19h5.6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
+        <text x="11.2" y="15.2" text-anchor="middle" fill="currentColor" font-size="9.5" font-weight="700" font-family="-apple-system,PingFang SC,Microsoft YaHei,sans-serif">弹</text>
+        <circle cx="17.6" cy="17.4" r="3.3" stroke="currentColor" stroke-width="1.5"/>
+        <line x1="15.4" y1="15.2" x2="19.8" y2="19.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      `;
+    var template = `
+<style>
+[hidden]{display:none!important}*{box-sizing:border-box}
+button,input{font:inherit;border:0;background:none;color:inherit;padding:0}
+button{cursor:pointer}
+.stage-frame{--cinema-accent:white;color:white;font:14px system-ui}
+    .hud-top {
+      position: absolute;
+      inset: 0 0 auto 0;
+      z-index: 8;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 18px 24px 36px;
+      background: linear-gradient(to bottom, rgb(0 0 0 / 0.58) 0%, rgb(0 0 0 / 0.16) 58%, transparent 100%);
+      pointer-events: none;
+      opacity: 0;
+    }
+    .stage-frame.hud-on .hud-top { opacity: 1; }
+    .hud-top-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 500;
+      color: rgb(255 255 255 / 0.9);
+      text-shadow: 0 1px 3px rgb(0 0 0 / 0.7);
+    }
+    .hud-top-badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgb(255 255 255 / 0.12);
+      color: rgb(255 255 255 / 0.8);
+      font-variant-numeric: tabular-nums;
+    }
+    .hud-top-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      pointer-events: auto;
+    }
+    .stage-frame:not(.hud-on) .hud-top-actions {
+      pointer-events: none;
+    }
+    .fav-btn[aria-pressed="true"] {
+      color: #ff5c77;
+    }
+    .fav-btn[aria-pressed="true"] svg path {
+      fill: currentColor;
+    }
+
+    
+    .hud-bottom {
+      position: absolute;
+      inset: auto 0 0 0;
+      z-index: 9;
+      padding: 46px 16px 7px;
+      background: linear-gradient(
+        to top,
+        rgb(0 0 0 / 0.82) 0%,
+        rgb(0 0 0 / 0.44) 40%,
+        rgb(0 0 0 / 0.12) 74%,
+        transparent 100%
+      );
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(6px);
+    }
+    .stage-frame.hud-on .hud-bottom {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .hud-top { transition: opacity 0.22s ease; }
+      .hud-bottom { transition: opacity 0.22s ease, transform 0.22s ease; }
+    }
+
+    
+    .scrub-above-time {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 2px 3px;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: rgb(255 255 255 / 0.62);
+      letter-spacing: 0.02em;
+    }
+    .scrub-above-time strong {
+      color: rgb(255 255 255 / 0.9);
+      font-weight: 500;
+    }
+    .stage-frame[data-line="full"] .scrub-above-time {
+      display: flex;
+    }
+    .stage-frame[data-line="full"] .scrub-edge-time {
+      display: none;
+    }
+
+    
+    .scrub-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 2px;
+      padding: 0 2px;
+    }
+    .scrub-edge-time {
+      font-size: 11.5px;
+      color: rgb(255 255 255 / 0.8);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex: 0 0 auto;
+      letter-spacing: 0.02em;
+    }
+    .scrub-edge-time.is-end { color: rgb(255 255 255 / 0.52); }
+    .scrub-wrap {
+      position: relative;
+      flex: 1;
+      height: 12px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      touch-action: none;
+    }
+    .scrub-track {
+      position: relative;
+      width: 100%;
+      height: 3px;
+      border-radius: 999px;
+      background: rgb(255 255 255 / 0.2);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .scrub-track { transition: height 0.14s ease; }
+    }
+    @media (hover: hover) {
+      .scrub-wrap:hover .scrub-track,
+      .scrub-wrap.is-dragging .scrub-track { height: 5px; }
+    }
+    .scrub-buffer {
+      position: absolute;
+      inset: 0 auto 0 0;
+      border-radius: 999px;
+      background: rgb(255 255 255 / 0.18);
+      pointer-events: none;
+    }
+    .scrub-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      border-radius: 999px;
+      background: var(--cinema-accent);
+      pointer-events: none;
+    }
+    .scrub-thumb {
+      position: absolute;
+      top: 50%;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--cinema-accent);
+      box-shadow: 0 0 8px rgb(0 0 0 / 0.5);
+      transform: translate(-50%, -50%) scale(0.8);
+      pointer-events: none;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .scrub-thumb { transition: transform 0.14s ease; }
+    }
+    @media (hover: hover) {
+      .scrub-wrap:hover .scrub-thumb,
+      .scrub-wrap.is-dragging .scrub-thumb { transform: translate(-50%, -50%) scale(1.15); }
+    }
+    .scrub-preview {
+      position: absolute;
+      bottom: 20px;
+      transform: translateX(-50%);
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgb(16 16 20 / 0.9);
+      border: 1px solid rgb(255 255 255 / 0.12);
+      color: #fff;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+    }
+    .scrub-preview.is-show { opacity: 1; }
+
+    
+    .hud-bar {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      align-items: center;
+      gap: 12px;
+      min-height: 34px;
+    }
+    .hud-left {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 4px;
+    }
+    .hud-center {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 0;
+    }
+    .hud-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 4px;
+    }
+
+    
+    @media (max-width: 620px) {
+      .hud-bar {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .hud-left, .hud-right { flex: 0 0 auto; }
+      .hud-center { flex: 1 1 auto; }
+    }
+
+    
+    .hud-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-inline-size: 34px;
+      min-block-size: 34px;
+      padding: 0;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: rgb(255 255 255 / 0.84);
+      cursor: pointer;
+      flex: 0 0 auto;
+    }
+    .hud-btn svg { width: 19px; height: 19px; }
+    .hud-btn.dm-tv-btn svg { width: 21px; height: 21px; }
+    .hud-btn.dm-tv-btn[aria-pressed="false"] { color: rgb(255 255 255 / 0.44); }
+
+    
+    .hud-btn.speed-btn {
+      min-inline-size: 38px;
+      padding: 0 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.01em;
+    }
+    .hud-btn.speed-btn.is-changed {
+      color: var(--cinema-accent);
+    }
+
+    
+    .hud-btn.loop-btn[aria-pressed="true"] {
+      color: var(--cinema-accent);
+    }
+    .hud-btn.loop-btn[aria-pressed="true"]::after {
+      content: "";
+      position: absolute;
+      bottom: 3px;
+      left: 50%;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--cinema-accent);
+      transform: translateX(-50%);
+    }
+
+    @media (hover: hover) {
+      .hud-btn:hover {
+        color: #fff;
+        background: rgb(255 255 255 / 0.1);
+      }
+    }
+    .hud-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+    @media (pointer: coarse) {
+      .hud-btn { min-inline-size: 40px; min-block-size: 40px; }
+    }
+
+    
+    .vol-inline {
+      display: inline-flex;
+      align-items: center;
+    }
+    .vol-slider-box {
+      width: 0;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .vol-slider-box { transition: width 0.2s cubic-bezier(0.22, 1, 0.36, 1), margin 0.2s ease; }
+    }
+    @media (hover: hover) {
+      .vol-inline:hover .vol-slider-box,
+      .vol-inline:focus-within .vol-slider-box {
+        width: 56px;
+        margin: 0 6px 0 2px;
+      }
+    }
+    .vol-slider {
+      width: 52px;
+      height: 3px;
+      accent-color: var(--cinema-accent);
+      cursor: pointer;
+    }
+
+    
+    .dm-stealth {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 30px;
+      width: 112px;
+      max-width: 100%;
+      padding: 0 12px;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      cursor: text;
+      overflow: hidden;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .dm-stealth {
+        transition: width 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+                    background-color 0.2s ease;
+      }
+    }
+    .dm-stealth input {
+      flex: 1;
+      min-width: 0;
+      height: 28px;
+      border: 0;
+      outline: none;
+      background: transparent;
+      color: rgb(255 255 255 / 0.94);
+      font-size: 12.5px;
+      text-align: center;
+      caret-color: var(--cinema-accent);
+    }
+    .dm-stealth input::placeholder { color: rgb(255 255 255 / 0.32); }
+    @media (prefers-reduced-motion: no-preference) {
+      .dm-stealth input::placeholder { transition: color 0.18s ease; }
+    }
+
+    .dm-stealth-send {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 0;
+      height: 22px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: rgb(255 255 255 / 0.84);
+      cursor: pointer;
+      opacity: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .dm-stealth-send { transition: width 0.16s ease, opacity 0.16s ease, background-color 0.15s ease; }
+    }
+
+    @media (hover: hover) {
+      .dm-stealth:hover:not(:focus-within) {
+        width: 156px;
+        background: rgb(255 255 255 / 0.045);
+      }
+      .dm-stealth:hover:not(:focus-within) input::placeholder { color: rgb(255 255 255 / 0.56); }
+    }
+    .dm-stealth:focus-within,
+    .dm-stealth.has-text {
+      width: min(260px, 34vw);
+      background: rgb(255 255 255 / 0.085);
+      backdrop-filter: blur(8px);
+    }
+    .dm-stealth:focus-within input,
+    .dm-stealth.has-text input { text-align: left; }
+    .dm-stealth:focus-within input::placeholder { color: rgb(255 255 255 / 0.42); }
+    .dm-stealth.has-text .dm-stealth-send {
+      width: 22px;
+      opacity: 1;
+      pointer-events: auto;
+    }
+    @media (hover: hover) {
+      .dm-stealth.has-text .dm-stealth-send:hover {
+        background: rgb(255 255 255 / 0.16);
+        color: #fff;
+      }
+    }
+
+.dm-stealth:has(input:not(:placeholder-shown)) .dm-stealth-send{opacity:1;width:26px;pointer-events:auto}
+.hud-top-title{min-width:0;flex:1}.hud-top-actions{flex:none}.hud-right button:hover{background:#ffffff18}
+#top-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dm-stealth input::placeholder{color:rgb(255 255 255 / .64)}
+.dm-stealth:hover:not(:focus-within) input::placeholder,.dm-stealth:focus-within input::placeholder{color:rgb(255 255 255 / .8)}
+@media (min-width: 900px){
+  .stage-frame{font-size:18px}
+  .hud-top-title{font-size:18px}
+  .hud-top-badge{font-size:14px}
+  .hud-bottom{padding:46px 22px 15px}
+  .hud-btn,.hud-btn.speed-btn{min-inline-size:44px;min-block-size:44px}
+  .hud-btn svg{width:26px;height:26px}
+  .hud-btn.dm-tv-btn svg{width:28px;height:28px}
+  .hud-btn.speed-btn,.dm-stealth input{font-size:16px}
+  .dm-stealth{width:144px;height:38px}
+  .scrub-edge-time,.scrub-preview{font-size:15px}
+  .scrub-wrap{height:18px}
+  .scrub-track{height:4px}
+  .scrub-thumb{width:12px;height:12px}
+}
+</style><div class="stage-frame hud-on" data-line="edge">
+      <div class="hud-top">
+        <div class="hud-top-title">
+          <span class="hud-top-badge" id="top-badge"></span>
+          <span id="top-title"></span>
+        </div>
+        <div class="hud-top-actions">
+          <button type="button" class="hud-btn fav-btn" id="btn-fav" aria-pressed="false" aria-label="收藏" title="收藏 (S)">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      
+      <div class="hud-bottom" id="hud-bottom">
+        <div class="scrub-above-time">
+          <span><strong id="above-cur">06:18</strong> / <span id="above-dur">30:44</span></span>
+        </div>
+        <div class="scrub-row">
+          <span class="scrub-edge-time" id="edge-cur">06:18</span>
+          <div class="scrub-wrap" id="scrub-wrap" role="slider" aria-label="播放进度" aria-valuemin="0" aria-valuemax="1844" aria-valuenow="378" tabindex="0">
+            <div class="scrub-track">
+              <div class="scrub-buffer" style="width: 58%;"></div>
+              <div class="scrub-fill" id="scrub-fill" style="width: 20.5%;"></div>
+              <div class="scrub-thumb" id="scrub-thumb" style="left: 20.5%;"></div>
+            </div>
+            <div class="scrub-preview" id="scrub-preview">
+              <span id="scrub-preview-time">06:18</span>
+            </div>
+          </div>
+          <span class="scrub-edge-time is-end" id="edge-dur">30:44</span>
+        </div>
+
+        
+        <div class="hud-bar" id="hud-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="播放器控制栏">
+          <div class="hud-left" role="group" aria-label="播放控制">
+            <button type="button" class="hud-btn" id="btn-play" aria-label="暂停" title="播放 / 暂停 (Space)">
+              <svg id="ico-play" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+            </button>
+
+            <div class="vol-inline">
+              <button type="button" class="hud-btn" id="btn-mute" aria-label="静音" title="音量 / 静音">
+                <svg id="ico-vol" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+                </svg>
+              </button>
+              <div class="vol-slider-box">
+                <input type="range" class="vol-slider" id="vol-range" min="0" max="100" value="80" aria-label="音量" />
+              </div>
+            </div>
+
+            <button type="button" class="hud-btn loop-btn" id="btn-loop" aria-pressed="false" aria-label="单曲循环" title="单曲循环 (L)">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/>
+                <path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>
+                <path d="M12.2 9.5v5M10.9 10.6l1.3-1.1" stroke-width="1.75"/>
+              </svg>
+            </button>
+
+            <button type="button" class="hud-btn speed-btn" id="btn-speed" aria-label="播放倍速" title="播放倍速">1×</button>
+          </div>
+
+          
+          <div class="hud-center">
+            <label class="dm-stealth" id="dm-stealth">
+              <input type="text" id="dm-input" placeholder="发弹幕…" autocomplete="off" aria-label="发弹幕" />
+              <button type="button" class="dm-stealth-send" id="dm-send-btn" aria-label="发送弹幕" title="回车发送">
+                <svg width="13" height="13" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>
+                </svg>
+              </button>
+            </label>
+          </div>
+
+          
+          <div class="hud-right" role="group" aria-label="弹幕与视图">
+            <button type="button" class="hud-btn dm-tv-btn" id="btn-dm-toggle" aria-pressed="true" aria-label="开关弹幕" title="开关弹幕 (D)">
+              <svg id="ico-dm-toggle" aria-hidden="true" viewBox="0 0 24 24" fill="none"></svg>
+            </button>
+
+            <button type="button" class="hud-btn dm-tv-btn" id="btn-dm-cfg" aria-label="弹幕设置" title="弹幕设置">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+                <path d="M8.5 3.6 10.8 6M15.5 3.6 13.2 6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
+                <path d="M19.5 11.2V8.6A2.6 2.6 0 0 0 16.9 6H6.6A2.6 2.6 0 0 0 4 8.6v7.8A2.6 2.6 0 0 0 6.6 19h5.2" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
+                <text x="11.2" y="15.2" text-anchor="middle" fill="currentColor" font-size="9.5" font-weight="700" font-family="-apple-system,PingFang SC,Microsoft YaHei,sans-serif">弹</text>
+                <g transform="translate(17.5, 17.5)" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                  <circle cx="0" cy="0" r="2.1"/>
+                  <path d="M0-3.8v1M0 2.8v1M-3.8 0h1M2.8 0h1M-2.7-2.7l.7.7M2 2l.7.7M2.7-2.7l-.7.7M-2 2l-.7.7"/>
+                </g>
+              </svg>
+            </button>
+
+            <button type="button" class="hud-btn" id="btn-episodes" aria-label="选集列表" title="选集列表">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
+                <circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/>
+              </svg>
+            </button>
+
+            <button type="button" class="hud-btn" id="btn-pip" aria-pressed="false" aria-label="小窗播放" title="小窗播放（画中画）">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2.5" y="4.5" width="19" height="15" rx="2.2"/>
+                <rect x="11.5" y="11" width="7.2" height="5.5" rx="1" fill="currentColor" stroke="none"/>
+              </svg>
+            </button>
+
+            <button type="button" class="hud-btn" id="btn-exit-fs" aria-label="退出全屏" title="退出全屏 (F / Esc)">
+              <svg aria-hidden="true" viewBox="0 0 22 22" fill="currentColor">
+                <path d="M7 4h2v5H4V7h3V4zm8 0v3h3v2h-5V4h2zM4 13h5v5H7v-3H4v-2zm9 0h5v2h-3v3h-2v-5z"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+</div>`;
+    module2.exports = function cinema({ media, video: v, bar, ctl, plugin, meta, panel, say, readStar }) {
+      const doc = media.ownerDocument, win = doc.defaultView, ws = plugin.app.workspace;
+      const { fsField: field, fsBtn, fsRetryBtn: retry, toggleBtn, menuBtn, itemId } = ctl;
+      const observer = new win.MutationObserver(sync);
+      let close;
+      function sync() {
+        const active = media.classList.contains("is-lb-fullscreen");
+        if (active && !close) close = mount();
+        if (!active && close) {
+          close();
+          close = null;
+        }
+      }
+      observer.observe(media, { attributes: true, attributeFilter: ["class"] });
+      sync();
+      return () => {
+        observer.disconnect();
+        close?.();
+      };
+      function mount() {
+        const host = doc.createElement("div");
+        host.className = "lb-bili-hud";
+        host.style.cssText = "position:absolute;inset:0;z-index:10;pointer-events:none";
+        const root = host.attachShadow({ mode: "open" });
+        root.innerHTML = template;
+        for (const el of root.querySelectorAll("[title]")) {
+          if (!el.hasAttribute("aria-label")) el.setAttribute("aria-label", el.title);
+          el.removeAttribute("title");
+        }
+        const get = (id) => root.getElementById(id);
+        const button = (name) => get("btn-" + name);
+        const old = (name) => bar.querySelector(".lb-video-" + name + ",.lb-player-" + name);
+        const title = media.querySelector(".lb-player-fs-title");
+        const pick = old("pick");
+        const original = v.controls;
+        const saved = [bar, title].filter(Boolean).map((el) => [el, el.style.cssText]);
+        for (const [el] of saved) el.style.setProperty("display", "none", "important");
+        media.__lbCinema = true;
+        v.controls = false;
+        media.appendChild(host);
+        const abort = new win.AbortController();
+        const listen = (el, type, fn) => el.addEventListener(type, fn, { signal: abort.signal });
+        const stage = root.querySelector(".stage-frame");
+        const label = title?.textContent?.split(" · ") || [];
+        get("top-badge").textContent = label.length > 1 ? label.shift() : "B站";
+        get("top-title").textContent = label.join(" · ") || meta.title || itemId;
+        get("dm-input").replaceWith(field);
+        if (pick) {
+          const head = media.querySelector(".lb-player-fs-drawer-head");
+          for (const name of ["prev", "next"]) {
+            const nav = old(name).cloneNode(true);
+            nav.onclick = () => old(name).click();
+            head.lastElementChild.before(nav);
+            abort.signal.addEventListener("abort", () => nav.remove());
+          }
+        }
+        get("dm-send-btn").before(retry);
+        get("dm-send-btn").onpointerdown = (e) => e.preventDefault();
+        get("dm-send-btn").onclick = (e) => {
+          e.preventDefault();
+          fsBtn.click();
+        };
+        root.addEventListener("keydown", (e) => e.stopPropagation());
+        for (const type of ["click", "dblclick"]) root.addEventListener(type, (e) => e.stopPropagation());
+        let timer;
+        function wake() {
+          stage.classList.add("hud-on");
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            if (!v.paused && root.activeElement !== field && panel.hidden && !root.querySelector(".hud-bottom:hover"))
+              stage.classList.remove("hud-on");
+          }, 2200);
+        }
+        for (const type of ["pointermove", "pointerdown", "focusin", "focusout"]) listen(media, type, wake);
+        const fav = button("fav");
+        function star(on) {
+          fav.setAttribute("aria-pressed", String(on));
+          fav.setAttribute("aria-label", on ? "取消收藏 (S)" : "收藏 (S)");
+        }
+        fav.disabled = true;
+        readStar().then(star).catch(() => {
+        }).finally(() => {
+          fav.disabled = false;
+        });
+        const ref = ws.on("link-brain:star", (id, on) => {
+          if (id === itemId) star(on);
+        });
+        fav.onclick = async () => {
+          fav.disabled = true;
+          try {
+            star((await plugin.starNote(itemId, fav.getAttribute("aria-pressed") !== "true")).starred);
+          } catch (e) {
+            say(e.message, "warn");
+          } finally {
+            fav.disabled = false;
+          }
+        };
+        button("play").onclick = () => v.paused ? v.play() : v.pause();
+        button("mute").onclick = () => {
+          v.muted = !v.muted;
+        };
+        get("vol-range").oninput = (e) => {
+          v.muted = false;
+          v.volume = e.target.value / 100;
+        };
+        button("loop").onclick = () => {
+          old("loop").click();
+          state();
+        };
+        const rates = doc.createElement("div");
+        rates.style.cssText = "position:absolute;bottom:96px;display:grid;gap:3px;background:#17171bec;padding:6px;border-radius:12px;box-shadow:0 4px 24px #0006";
+        rates.hidden = true;
+        button("speed").after(rates);
+        for (const rate of pick ? [2, 1.5, 1.25, 1, 0.75] : [3, 2, 1.5, 1.25, 1, 0.75]) {
+          const opt = doc.createElement("button");
+          opt.className = "hud-btn";
+          opt.textContent = rate + "×";
+          opt.style.width = "72px";
+          opt.onclick = () => {
+            rates.hidden = true;
+            if (pick) {
+              old("speed").setRate(rate);
+            } else {
+              v.playbackRate = rate;
+              old("speed").textContent = rate + "×";
+            }
+          };
+          rates.appendChild(opt);
+        }
+        button("speed").onclick = () => {
+          rates.hidden = !rates.hidden;
+          rates.style.left = button("speed").getBoundingClientRect().left - host.getBoundingClientRect().left - 18 + "px";
+          for (const opt of rates.children) opt.style.background = opt.textContent === v.playbackRate + "×" ? "#ffffff28" : "";
+        };
+        listen(media, "pointerdown", (e) => {
+          if (!e.composedPath().includes(button("speed")) && !e.composedPath().includes(rates)) rates.hidden = true;
+        });
+        button("dm-toggle").onclick = () => toggleBtn.click();
+        button("dm-cfg").onclick = () => menuBtn.click();
+        button("exit-fs").onclick = () => old("full").click();
+        const leave = async () => {
+          v.pause();
+          await require_media_nav().fullscreen.exit(media);
+        };
+        const continuous = doc.createElement("button");
+        continuous.className = "hud-btn";
+        continuous.textContent = "连播";
+        continuous.setAttribute("aria-label", "按标签连播");
+        continuous.style.cssText = "padding:0 10px";
+        fav.before(continuous);
+        continuous.onclick = async () => {
+          await leave();
+          if (pick) plugin.playerUI.openTagPicker({ itemId });
+          else old("playlist").click();
+        };
+        const episodes = button("episodes");
+        if (pick) episodes.onclick = () => pick.click();
+        else {
+          const list = doc.createElement("div");
+          list.style.cssText = "position:absolute;right:16px;bottom:96px;display:grid;gap:4px;width:min(360px,85vw);max-height:55vh;overflow:auto;background:#161619ed;border:1px solid #ffffff26;padding:12px;border-radius:12px;color:white";
+          list.hidden = true;
+          episodes.after(list);
+          listen(media, "pointerdown", (e) => {
+            if (!e.composedPath().includes(list) && !e.composedPath().includes(episodes)) list.hidden = true;
+          });
+          episodes.onclick = async () => {
+            list.hidden = !list.hidden;
+            if (list.hidden) return;
+            list.textContent = "正在读取选集…";
+            const group = await plugin.playerUI.partsFor(itemId);
+            list.textContent = group?.ok ? "选集" : "暂无其他本地分集";
+            if (!group?.ok) return;
+            group.items.forEach((it, i) => {
+              const row = doc.createElement("button");
+              const part = it.item_id.match(/_p(\d+)$/)?.[1] || 1;
+              row.textContent = "P" + part + "  " + it.title;
+              row.style.cssText = "text-align:left;padding:8px;border-radius:6px;line-height:1.5";
+              if (it.item_id === itemId) {
+                row.style.background = "#ffffff26";
+                row.onclick = () => {
+                  list.hidden = true;
+                };
+              } else row.onclick = async () => {
+                await leave();
+                const view = await plugin.playerUI.startPlaylist({ ...group, start_index: i });
+                await view.toggleFull();
+              };
+              list.appendChild(row);
+            });
+          };
+        }
+        const pip = button("pip");
+        pip.hidden = !doc.pictureInPictureEnabled;
+        pip.onclick = async () => {
+          try {
+            if (doc.pictureInPictureElement === v) await doc.exitPictureInPicture();
+            else await v.requestPictureInPicture();
+          } catch (e) {
+            say(e.message, "warn");
+          }
+        };
+        function state() {
+          get("ico-play").innerHTML = v.paused ? '<path d="M8 5v14l11-7z"/>' : '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
+          button("play").setAttribute("aria-label", v.paused ? "播放" : "暂停");
+          button("loop").setAttribute("aria-pressed", String(v.loop));
+          button("speed").textContent = v.playbackRate + "×";
+          const vol = v.muted ? 0 : v.volume;
+          get("vol-range").value = vol * 100;
+          get("ico-vol").innerHTML = vol === 0 ? '<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"/>' : '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>';
+          pip.setAttribute("aria-pressed", String(doc.pictureInPictureElement === v));
+          wake();
+        }
+        for (const type of ["pause", "play", "volumechange", "ratechange", "enterpictureinpicture", "leavepictureinpicture"]) listen(v, type, state);
+        const dm = () => {
+          const on = toggleBtn.getAttribute("aria-pressed") === "true";
+          button("dm-toggle").setAttribute("aria-pressed", String(on));
+          get("ico-dm-toggle").innerHTML = on ? DM_SVG_ON : DM_SVG_OFF;
+        };
+        const watch = new win.MutationObserver(dm);
+        watch.observe(toggleBtn, { attributes: true, attributeFilter: ["aria-pressed"] });
+        const scrub = get("scrub-wrap"), preview = get("scrub-preview");
+        const duration = () => Number.isFinite(v.duration) ? v.duration : 0;
+        const fmt = (s) => [Math.floor(s / 60), Math.floor(s % 60)].map((x) => String(x).padStart(2, "0")).join(":");
+        function progress() {
+          const d = duration(), t = v.currentTime, pct = d ? t / d * 100 : 0;
+          get("edge-cur").textContent = fmt(t);
+          get("edge-dur").textContent = fmt(d);
+          get("scrub-fill").style.width = get("scrub-thumb").style.left = pct + "%";
+          root.querySelector(".scrub-buffer").style.width = (d && v.buffered.length ? v.buffered.end(v.buffered.length - 1) / d * 100 : 0) + "%";
+          scrub.setAttribute("aria-valuemax", d);
+          scrub.setAttribute("aria-valuenow", Math.floor(t));
+        }
+        for (const type of ["timeupdate", "durationchange", "progress", "seeking"]) listen(v, type, progress);
+        scrub.onpointermove = (e) => {
+          const r = scrub.getBoundingClientRect(), x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+          get("scrub-preview-time").textContent = fmt(x * duration());
+          preview.style.left = x * 100 + "%";
+          preview.classList.add("is-show");
+          if (scrub.hasPointerCapture(e.pointerId) && duration()) v.currentTime = x * duration();
+        };
+        scrub.onpointerdown = (e) => {
+          scrub.setPointerCapture(e.pointerId);
+          scrub.onpointermove(e);
+        };
+        scrub.onpointerleave = () => preview.classList.remove("is-show");
+        scrub.onkeydown = (e) => {
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight") v.currentTime += e.key === "ArrowLeft" ? -5 : 5;
+        };
+        listen(doc, "keydown", (e) => {
+          if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || e.target.closest?.("input,textarea,[contenteditable=true]")) return;
+          const name = { s: "fav", l: "loop", f: "exit-fs", " ": "play" }[e.key.toLowerCase()];
+          if (name) {
+            e.preventDefault();
+            button(name).click();
+            wake();
+          }
+        });
+        state();
+        dm();
+        progress();
+        return () => {
+          abort.abort();
+          watch.disconnect();
+          clearTimeout(timer);
+          ws.offref(ref);
+          ctl.fsBox.prepend(field, retry);
+          host.remove();
+          for (const [el, css] of saved) el.style.cssText = css;
+          delete media.__lbCinema;
+          v.controls = original;
+          media.__lbFsSync?.();
+        };
+      }
+    };
+  }
+});
+
+// obsidian-plugins/link-brain-actions/danmaku.js
+var require_danmaku = __commonJS({
+  "obsidian-plugins/link-brain-actions/danmaku.js"(exports2, module2) {
+    "use strict";
+    var archiveLayout = require_archive_layout();
+    var DEFAULTS = Object.freeze({ on: true, opacity: 0.9, scale: 1, area: 0.5, speed: 1, block: Object.freeze({ scroll: false, top: false, bottom: false }) });
+    var AREAS = [[0.25, "1/4 屏"], [0.5, "半屏"], [1, "全屏"]];
+    var SPEEDS = [[0.7, "慢"], [1, "标准"], [1.35, "快"], [1.7, "很快"]];
+    var BLOCKS = [["scroll", "滚动"], ["top", "顶部"], ["bottom", "底部"]];
+    var SCROLL_SEC = 8;
+    var FIX_SEC = 4;
+    var MAX_LIVE = 150;
+    var LATE_SEC = 1;
+    var GAP = 12;
+    var POOL_MAX = 200;
+    var NOTES_FILE = "notes.json";
+    var MINE_TEXT_MAX = 40;
+    var ADV_MAX = 15;
+    var ADV_W = 672;
+    var ADV_H = 438;
+    var AWAKE_MS = 2e3;
+    var ANNOT_EVENT = "link-brain:annotations";
+    var STYLE_ID = "lb-danmaku-style";
+    var SID_RE = /^[A-Za-z0-9_-]{3,64}$/;
+    var live = /* @__PURE__ */ new Set();
+    var xmlCache = /* @__PURE__ */ new Map();
+    var writeQueues = /* @__PURE__ */ new Map();
+    function clamp(v, lo, hi) {
+      v = Number(v);
+      return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo;
+    }
+    function nearest(v, list, d) {
+      const n = Number(v);
+      if (v === null || v === void 0 || v === "" || !Number.isFinite(n)) return d;
+      let best = list[0][0];
+      for (const [x] of list) if (Math.abs(x - n) < Math.abs(best - n)) best = x;
+      return best;
+    }
+    function normalizeSettings(raw) {
+      const r = raw && typeof raw === "object" ? raw : {};
+      const b = r.block && typeof r.block === "object" ? r.block : {};
+      const num = (v, d, lo, hi) => v === void 0 || v === null || v === "" || !Number.isFinite(Number(v)) ? d : clamp(v, lo, hi);
+      return {
+        on: r.on === void 0 ? DEFAULTS.on : !!r.on,
+        opacity: num(r.opacity, DEFAULTS.opacity, 0.1, 1),
+        scale: num(r.scale, DEFAULTS.scale, 0.5, 2),
+        area: nearest(r.area, AREAS, DEFAULTS.area),
+        speed: nearest(r.speed, SPEEDS, DEFAULTS.speed),
+        block: { scroll: !!b.scroll, top: !!b.top, bottom: !!b.bottom }
+      };
+    }
+    function settingsOf(plugin) {
+      return normalizeSettings(plugin && plugin.settings && plugin.settings.media && plugin.settings.media.danmaku);
+    }
+    var ENT = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+    function decodeEntities(s) {
+      return String(s).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+        if (e[0] === "#") {
+          const n = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+          try {
+            return Number.isFinite(n) && n > 0 ? String.fromCodePoint(n) : m;
+          } catch {
+            return m;
+          }
+        }
+        const v = ENT[e.toLowerCase()];
+        return v === void 0 ? m : v;
+      });
+    }
+    var MODE = { 1: "scroll", 2: "scroll", 3: "scroll", 6: "scroll", 4: "bottom", 5: "top", 7: "adv" };
+    function advPos(v, ref) {
+      const s = String(v == null ? "" : v).trim(), n = Number(s);
+      if (!s || !Number.isFinite(n)) return 0;
+      return clamp(s.includes(".") && n <= 1 ? n : n / ref, 0, 0.98);
+    }
+    function parseAdv(raw) {
+      let a;
+      try {
+        a = JSON.parse(raw);
+      } catch {
+        return null;
+      }
+      if (!Array.isArray(a) || a.length < 5) return null;
+      const text = String(a[4] == null ? "" : a[4]).replace(/\/n/g, "\n").replace(/\r/g, "").split("\n").map((x) => x.trimEnd()).join("\n").trim().slice(0, 2e3);
+      if (!text) return null;
+      const alpha = parseFloat(String(a[2] == null ? "1" : a[2]).split("-")[0]);
+      return { x: advPos(a[0], ADV_W), y: advPos(a[1], ADV_H), alpha: Number.isFinite(alpha) ? clamp(alpha, 0.05, 1) : 1, dur: clamp(Number(a[3]) || 4, 0.5, ADV_MAX), text };
+    }
+    function parseXml(text) {
+      const out = [];
+      const re = /<d\s[^>]*?\bp\s*=\s*"([^"]*)"[^>]*>([\s\S]*?)<\/d>/g;
+      const src = String(text || "");
+      let m;
+      while (m = re.exec(src)) {
+        const p = m[1].split(",");
+        const time = Number(p[0]), mode = MODE[Number(p[1])];
+        if (!Number.isFinite(time) || time < 0 || !mode) continue;
+        const color = Number(p[3]);
+        const base = { time, mode, size: clamp(Number(p[2]) || 25, 12, mode === "adv" ? 128 : 64), color: Number.isFinite(color) ? color & 16777215 : 16777215, mine: false };
+        if (mode === "adv") {
+          const adv = parseAdv(decodeEntities(m[2]));
+          if (adv) out.push({ ...base, ...adv });
+          continue;
+        }
+        const txt = decodeEntities(m[2]).replace(/\s*[\r\n]+\s*/g, " ").trim();
+        if (!txt) continue;
+        out.push({ ...base, text: txt });
+      }
+      out.sort((a, b) => a.time - b.time);
+      return out;
+    }
+    function colorCss(n) {
+      return "#" + ((Number(n) || 0) & 16777215).toString(16).padStart(6, "0");
+    }
+    function lowerBound(arr, t) {
+      let lo = 0, hi = arr.length;
+      while (lo < hi) {
+        const mid = lo + hi >> 1;
+        if (arr[mid].time < t) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    }
+    function upperBound(arr, t) {
+      let lo = 0, hi = arr.length;
+      while (lo < hi) {
+        const mid = lo + hi >> 1;
+        if (arr[mid].time <= t) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    }
+    function estimateWidth(text, px) {
+      let n = 0;
+      for (const ch of String(text)) n += ch.codePointAt(0) > 11903 ? 1 : 0.58;
+      return Math.ceil(n * px);
+    }
+    function holdOf(d) {
+      return d.mode === "adv" ? Number(d.dur) || FIX_SEC : FIX_SEC;
+    }
+    var Engine = class {
+      constructor(layer, { measure = null, kMin = 0.55 } = {}) {
+        this.layer = layer;
+        this.doc = layer.ownerDocument;
+        this.items = [];
+        this.next = 0;
+        this.live = [];
+        this.pool = [];
+        this.W = 0;
+        this.H = 0;
+        this.t = 0;
+        this.settings = normalizeSettings(null);
+        this.measure = measure || estimateWidth;
+        this.kMin = kMin;
+        this.stats = { emitted: 0, created: 0, dropped: 0 };
+        this.layout();
+      }
+      setItems(items) {
+        this.items = items.slice().sort((a, b) => a.time - b.time);
+        this.reset(this.t);
+      }
+      setSettings(s) {
+        const next = normalizeSettings(s), cur = this.settings;
+        const relayout = next.scale !== cur.scale || next.area !== cur.area || next.speed !== cur.speed || JSON.stringify(next.block) !== JSON.stringify(cur.block);
+        this.settings = next;
+        if (relayout) {
+          this.layout();
+          this.reset(this.t);
+        }
+      }
+      resize(W, H) {
+        W = Math.max(0, Math.round(W || 0));
+        H = Math.max(0, Math.round(H || 0));
+        if (W === this.W && H === this.H) return false;
+        this.W = W;
+        this.H = H;
+        this.layout();
+        this.reset(this.t);
+        return true;
+      }
+      layout() {
+        const s = this.settings;
+        this.k = clamp(Math.sqrt(Math.max(1, this.W * this.H)) / 800, this.kMin, 1.25) * s.scale;
+        this.laneH = Math.max(12, Math.ceil(25 * this.k * 1.3));
+        this.nLanes = Math.max(1, Math.floor(this.H * s.area / this.laneH));
+        this.dur = SCROLL_SEC / s.speed;
+        this.lanes = { scroll: new Array(this.nLanes).fill(null), top: new Array(this.nLanes).fill(null), bottom: new Array(this.nLanes).fill(null) };
+      }
+      fontPx(d) {
+        return Math.max(10, Math.round(d.size * this.k));
+      }
+      // 放一条：找一行不会撞车的；没有就丢（force = 用户刚发的那条，挤也要挤上去）。visibleNow = 一出来就整条在画面里（暂停时发也看得见）
+      emit(d, start, { force = false, visibleNow = false } = {}) {
+        const s = this.settings;
+        if (!force && (s.block[d.mode] || this.live.length >= MAX_LIVE)) return null;
+        const px = this.fontPx(d);
+        if (d.mode === "adv") return this.emitAdv(d, start, px);
+        const w = this.measure(d.text, px, this.doc) + (d.mine ? 10 : 0);
+        let lane = -1, v = 0;
+        if (d.mode === "scroll") {
+          v = (this.W + w) / this.dur;
+          if (visibleNow) start -= (w + GAP) / v;
+          const L = this.lanes.scroll;
+          let best = 0, bestRoom = -Infinity;
+          for (let i = 0; i < L.length; i++) {
+            const r = L[i];
+            if (!r || r.dead) {
+              lane = i;
+              break;
+            }
+            const tail = this.W - (start - r.start) * r.v + r.w;
+            const room = this.W - tail;
+            if (room >= GAP && (v <= r.v || room / (v - r.v) >= tail / r.v)) {
+              lane = i;
+              break;
+            }
+            if (room > bestRoom) {
+              bestRoom = room;
+              best = i;
+            }
+          }
+          if (lane < 0 && force) lane = best;
+        } else {
+          const L = this.lanes[d.mode];
+          for (let i = 0; i < L.length; i++) {
+            const r = L[i];
+            if (!r || r.dead || start - r.start >= FIX_SEC) {
+              lane = i;
+              break;
+            }
+          }
+          if (lane < 0 && force) lane = 0;
+        }
+        if (lane < 0) {
+          this.stats.dropped++;
+          return null;
+        }
+        let el = this.pool.pop();
+        if (!el) {
+          el = this.doc.createElement("div");
+          this.stats.created++;
+        }
+        el.className = "lb-dm-item" + (d.mode === "scroll" ? "" : " is-fixed") + (d.mine ? " is-mine" : "");
+        el.textContent = d.text;
+        el.style.color = colorCss(d.color);
+        el.style.fontSize = px + "px";
+        el.style.opacity = "";
+        const y = d.mode === "bottom" ? Math.max(0, this.H - (lane + 1) * this.laneH) : lane * this.laneH;
+        const rec = { d, el, mode: d.mode, lane, start, w, v, y, dead: false };
+        el.style.transform = d.mode === "scroll" ? `translate3d(${this.W}px,${y}px,0)` : `translate3d(-50%,${y}px,0)`;
+        this.lanes[d.mode][lane] = rec;
+        this.live.push(rec);
+        this.layer.appendChild(el);
+        this.stats.emitted++;
+        return rec;
+      }
+      // 高级弹幕：不占行，按 XML 里的位置（画面比例）放，起始透明度，停 d.dur 秒
+      emitAdv(d, start, px) {
+        let el = this.pool.pop();
+        if (!el) {
+          el = this.doc.createElement("div");
+          this.stats.created++;
+        }
+        el.className = "lb-dm-item is-adv";
+        el.textContent = d.text;
+        el.style.color = colorCss(d.color);
+        el.style.fontSize = px + "px";
+        el.style.opacity = String(d.alpha == null ? 1 : d.alpha);
+        const x = Math.round(d.x * this.W), y = Math.round(d.y * this.H);
+        el.style.transform = `translate3d(${x}px,${y}px,0)`;
+        const rec = { d, el, mode: "adv", lane: -1, start, w: 0, v: 0, y, dead: false };
+        this.live.push(rec);
+        this.layer.appendChild(el);
+        this.stats.emitted++;
+        return rec;
+      }
+      drop(r) {
+        if (r.dead) return;
+        r.dead = true;
+        r.el.remove();
+        if (this.pool.length < POOL_MAX) this.pool.push(r.el);
+      }
+      // 只改屏幕上这几条的 transform；出了画面 / 到点的收回池子
+      place(t) {
+        let j = 0;
+        for (const r of this.live) {
+          if (r.dead) continue;
+          if (r.mode === "scroll") {
+            const x = this.W - (t - r.start) * r.v;
+            if (x + r.w < 0) {
+              this.drop(r);
+              continue;
+            }
+            r.el.style.transform = `translate3d(${x.toFixed(1)}px,${r.y}px,0)`;
+          } else if (t - r.start >= holdOf(r.d)) {
+            this.drop(r);
+            continue;
+          }
+          this.live[j++] = r;
+        }
+        this.live.length = j;
+      }
+      // 播放中的一帧：时间往回跳或一下跳太远（拖进度条、循环回到开头）就按新时间重排，否则只放到点的那几条
+      frame(t) {
+        if (!(t >= this.t - 0.25 && t <= this.t + 2)) {
+          this.reset(t);
+          return;
+        }
+        this.t = Math.max(this.t, t);
+        const items = this.items;
+        while (this.next < items.length && items[this.next].time <= this.t) {
+          const d = items[this.next++];
+          if (this.t - d.time <= LATE_SEC) this.emit(d, d.time);
+        }
+        this.place(this.t);
+      }
+      clear() {
+        for (const r of this.live) this.drop(r);
+        this.live = [];
+        for (const k of Object.keys(this.lanes)) this.lanes[k].fill(null);
+      }
+      // 按时间 t 重排：清掉屏幕上的，把「此刻本该还在画面里」的按各自出发时间放回去（拖进度条后画面和从头播到这里一样）
+      reset(t) {
+        t = Math.max(0, Number(t) || 0);
+        this.clear();
+        this.t = t;
+        const items = this.items;
+        let i = lowerBound(items, t - Math.max(this.dur, FIX_SEC, ADV_MAX));
+        for (; i < items.length && items[i].time <= t; i++) {
+          const d = items[i], age = t - d.time;
+          if (d.mode === "scroll" ? age < this.dur : age < holdOf(d)) this.emit(d, d.time);
+        }
+        this.next = i;
+        this.place(t);
+      }
+      // 用户刚发的一条：插进时间线（已经播过的位置，不会被指针再放一次），立刻挤上画面
+      insertNow(d, t) {
+        const idx = upperBound(this.items, d.time);
+        this.items.splice(idx, 0, d);
+        if (idx <= this.next) this.next++;
+        const rec = this.emit(d, t, { force: true, visibleNow: true });
+        this.place(this.t);
+        return rec;
+      }
+      removeItem(d) {
+        const idx = this.items.indexOf(d);
+        if (idx >= 0) {
+          this.items.splice(idx, 1);
+          if (idx < this.next) this.next--;
+        }
+        for (const r of this.live) if (r.d === d) this.drop(r);
+        this.live = this.live.filter((r) => !r.dead);
+      }
+    };
+    function sourceIdOf(itemId, src) {
+      const id = String(itemId || "");
+      if (id) {
+        const m = /^bili-(.+)$/.exec(id);
+        return m && SID_RE.test(m[1]) ? m[1] : "";
+      }
+      const info = archiveLayout.extractArchiveRel(src);
+      if (!info || info.source !== "bilibili") return "";
+      return SID_RE.test(info.sourceId) ? info.sourceId : "";
+    }
+    async function readJson(adapter, p) {
+      try {
+        const v = JSON.parse(await adapter.read(p));
+        return v && typeof v === "object" ? v : null;
+      } catch {
+        return null;
+      }
+    }
+    function cleanText(s, max = MINE_TEXT_MAX) {
+      const t = String(s == null ? "" : s).replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
+      const chars = [...t];
+      return chars.length > max ? chars.slice(0, max).join("") + "…" : t;
+    }
+    function annotKey(a) {
+      return a.id || "ts:" + (a.ts || "") + "|" + (a.text || "");
+    }
+    function annotationItems(doc) {
+      if (!doc || typeof doc !== "object" || !Array.isArray(doc.annotations)) return [];
+      const tomb = new Set(Array.isArray(doc.deleted) ? doc.deleted : []);
+      const out = [];
+      for (const a of doc.annotations) {
+        if (!a || typeof a !== "object" || typeof a.video_t !== "number" || !Number.isFinite(a.video_t) || a.video_t < 0) continue;
+        const key = annotKey(a);
+        if (tomb.has(key)) continue;
+        const text = cleanText(a.text);
+        if (!text) continue;
+        out.push({ time: a.video_t, mode: "scroll", size: 25, color: 16777215, text, mine: true, id: key });
+      }
+      out.sort((x, y) => x.time - y.time);
+      return out;
+    }
+    async function readNotes(adapter, file) {
+      try {
+        if (typeof adapter.exists === "function" && !await adapter.exists(file)) return { items: [], broken: false };
+        const doc = JSON.parse(String(await adapter.read(file)).replace(/^\uFEFF/, ""));
+        return { items: annotationItems(doc), broken: !doc || typeof doc !== "object" || Array.isArray(doc) };
+      } catch {
+        return { items: [], broken: true };
+      }
+    }
+    var newAnnotId = () => "a" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    var waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+    function withNotesLock(targetApp, file, fn) {
+      const map = targetApp && (targetApp.__lbNotesLocks || (targetApp.__lbNotesLocks = /* @__PURE__ */ new Map())) || writeQueues;
+      const key = String(file || "").replace(/\\/g, "/").split("/").slice(-3).join("/");
+      const prev = map.get(key) || Promise.resolve();
+      const next = prev.catch(() => {
+      }).then(fn);
+      const tracked = next.finally(() => {
+        if (map.get(key) === tracked) map.delete(key);
+      });
+      map.set(key, tracked);
+      return tracked;
+    }
+    async function withNotesLocks(targetApp, itemIds, fn) {
+      const files = [...new Set((itemIds || []).map((id) => {
+        const m = /^([a-z]+)-(.+)$/.exec(String(id));
+        return m ? `${{ xhs: "xiaohongshu", bili: "bilibili" }[m[1]] || m[1]}/${m[2]}/notes.json` : "";
+      }).filter(Boolean))];
+      let release;
+      const hold = new Promise((r) => {
+        release = r;
+      });
+      const got = files.map((f) => new Promise((r) => {
+        withNotesLock(targetApp, f, () => {
+          r();
+          return hold;
+        });
+      }));
+      await Promise.all(got);
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    }
+    async function readNotesDisk(adapter, file) {
+      let raw = null;
+      try {
+        if (typeof adapter.exists === "function" && !await adapter.exists(file)) return { ok: true, doc: {} };
+        raw = await adapter.read(file);
+      } catch (err) {
+        if (err && (err.code === "ENOENT" || /not exist|ENOENT/i.test(String(err.message || err)))) return { ok: true, doc: {} };
+        return { ok: false, raw: null, err };
+      }
+      try {
+        const doc = JSON.parse(String(raw == null ? "" : raw).replace(/^\uFEFF/, ""));
+        if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("不是对象");
+        if (doc.annotations !== void 0 && !Array.isArray(doc.annotations)) throw new Error("annotations 不是数组");
+        if (doc.deleted !== void 0 && !Array.isArray(doc.deleted)) throw new Error("deleted 不是数组");
+        return { ok: true, doc };
+      } catch (err) {
+        return { ok: false, raw, err };
+      }
+    }
+    function appendNoteDanmaku({ adapter, plugin, app: explicitApp = null, notesPath, itemKey, text, videoT }) {
+      const body = String(text == null ? "" : text).trim();
+      if (!body) return Promise.resolve(null);
+      if (!adapter || typeof adapter.write !== "function" || typeof adapter.read !== "function") {
+        return Promise.reject(new Error("当前环境不支持写入批注文件"));
+      }
+      const targetApp = explicitApp || plugin && plugin.app || null;
+      return withNotesLock(targetApp, notesPath, async () => {
+        let disk = await readNotesDisk(adapter, notesPath);
+        if (!disk.ok) {
+          await waitMs(400);
+          disk = await readNotesDisk(adapter, notesPath);
+        }
+        if (!disk.ok) {
+          let backedUp = false, bak = notesPath + ".corrupt";
+          if (disk.raw != null) {
+            try {
+              if (typeof adapter.exists === "function" && await adapter.exists(bak) && await adapter.read(bak) !== disk.raw) {
+                bak = notesPath + ".corrupt-" + (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+              }
+              await adapter.write(bak, String(disk.raw));
+              backedUp = true;
+            } catch {
+            }
+          }
+          const bakTip = backedUp ? "原文件已另存 notes.json.corrupt" : "原文件未改动（另存备份未成功）";
+          throw new Error(`这篇的批注文件读不了：${bakTip}，修好后再发，免得盖掉原来的批注`);
+        }
+        const d = disk.doc;
+        const mention = String(plugin?.settings?.annotateMention || "").trim();
+        const to_fable = !!mention && body.toLowerCase().startsWith("@" + mention.toLowerCase());
+        const nickname = String(plugin?.settings?.nickname || "");
+        const vt = Math.round(Math.max(0, Number(videoT) || 0) * 1e3) / 1e3;
+        const entry = {
+          id: newAnnotId(),
+          ts: (/* @__PURE__ */ new Date()).toISOString(),
+          text: body,
+          to_fable,
+          author: to_fable ? "" : nickname,
+          video_t: vt
+        };
+        const tomb = new Set(Array.isArray(d.deleted) ? d.deleted : []);
+        const out = (Array.isArray(d.annotations) ? d.annotations.slice() : []).filter((a) => a && !tomb.has(annotKey(a)));
+        out.push(entry);
+        out.sort((x, y) => String(x.ts || "").localeCompare(String(y.ts || "")));
+        const doc = { ...d, starred: !!d.starred, annotations: out };
+        if (tomb.size) doc.deleted = [...tomb].slice(-500);
+        await adapter.write(notesPath, JSON.stringify(doc, null, 2) + "\n");
+        try {
+          plugin?.dataWatcher?.pollOnce?.()?.catch?.(() => {
+          });
+        } catch {
+        }
+        return { entry, doc };
+      });
+    }
+    function ensureStyle(doc) {
+      if (!doc || !doc.head || typeof doc.getElementById === "function" && doc.getElementById(STYLE_ID)) return;
+      if (typeof doc.getElementById !== "function" && doc.head.querySelector && doc.head.querySelector("#" + STYLE_ID)) return;
+      const st = doc.createElement("style");
+      st.id = STYLE_ID;
+      st.textContent = CSS;
+      doc.head.appendChild(st);
+    }
+    var CSS = [
+      ".lb-dm-layer{position:absolute;inset:0;z-index:3;pointer-events:none;overflow:hidden;contain:strict;font-family:var(--lb-font-body);font-weight:700;line-height:1.25;}",
+      ".lb-dm-layer[hidden]{display:none!important;}",
+      ".lb-dm-item{position:absolute;left:0;top:0;white-space:pre;will-change:transform;user-select:none;text-shadow:1px 0 1px #000,-1px 0 1px #000,0 1px 1px #000,0 -1px 1px #000;}",
+      ".lb-dm-item.is-fixed{left:50%;}",
+      ".lb-dm-item.is-mine{box-shadow:0 0 0 1px rgb(255 255 255 / .9);border-radius:3px;padding:0 4px;}",
+      ".lb-dm-flash{position:absolute;left:12px;bottom:56px;z-index:5;pointer-events:none;padding:2px 10px;border-radius:var(--lb-radius-pill);background:rgb(0 0 0 / .6);color:#fff;font-family:var(--lb-font-body);font-size:var(--lb-fs-small);opacity:0;transition:opacity .2s;}",
+      ".is-lb-fullscreen .lb-dm-flash{bottom:68px;left:16px;}",
+      ".lb-dm-flash.is-on{opacity:1;}",
+      ".lb-dm-panel{position:absolute;left:8px;z-index:8;width:min(320px,calc(100% - 16px));box-sizing:border-box;padding:var(--lb-space-3);display:flex;flex-direction:column;gap:var(--lb-space-2);border:1px solid var(--lb-line);border-radius:var(--lb-radius);background:var(--lb-surface);color:var(--lb-ink);font-family:var(--lb-font-body);font-size:var(--lb-fs-small);box-shadow:0 6px 24px rgb(0 0 0 / .2);}",
+      ".lb-dm-panel[hidden]{display:none!important;}",
+      ".lb-dm-row{display:flex;align-items:center;gap:var(--lb-space-2);flex-wrap:wrap;}",
+      ".lb-dm-label{flex:0 0 4.5em;color:var(--lb-muted);}",
+      '.lb-dm-row input[type="range"]{flex:1;min-width:90px;margin:0;}',
+      ".lb-dm-val{min-width:3.2em;text-align:right;font-variant-numeric:tabular-nums;}",
+      ".lb-dm-seg{display:flex;flex-wrap:wrap;gap:4px;}",
+      ".lb-dm-panel button{height:24px;padding:0 9px;border:1px solid var(--lb-line);border-radius:var(--lb-radius-pill);background:transparent;box-shadow:none;color:var(--lb-muted);font:inherit;cursor:pointer;}",
+      '.lb-dm-panel button[aria-pressed="true"]{background:var(--lb-accent);border-color:var(--lb-accent);color:var(--lb-surface);}',
+      ".lb-dm-panel .lb-dm-close{align-self:flex-end;}",
+      ".lb-dm-tip,.lb-dm-count{margin:0;color:var(--lb-muted);line-height:1.5;}",
+      // 高级弹幕：多行照原样（\n 换行），左上角对齐它写的坐标
+      ".lb-dm-item.is-adv{line-height:1.15;}",
+      // 1104 作者（参考 B 站播放器底栏）：「弹幕」「弹幕设置」是两个电视形图标——框里一个「弹」，右下角小角标：开关关着 = ⊘，设置 = 齿轮；颜色跟工具行的字
+      ".xhs-note .lb-media-tools button.lb-dm-icobtn,.lb-player-tools button.lb-dm-icobtn{display:inline-flex;align-items:center;justify-content:center;width:38px;min-width:0;padding:0 6px!important;color:#fff;}",
+      ".lb-dm-ico{position:relative;display:inline-block;width:24px;height:19px;box-sizing:border-box;margin-top:3px;border:2px solid currentColor;border-radius:5px;}",
+      '.lb-dm-ico::before{content:"弹";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:700 11px/1 var(--lb-font-body);}',
+      '.lb-dm-ico::after{content:"";position:absolute;right:-7px;bottom:-6px;width:12px;height:12px;box-sizing:border-box;border-radius:50%;background:#000;color:inherit;display:flex;align-items:center;justify-content:center;font:700 10px/1 var(--lb-font-body);}',
+      '.lb-dm-toggle[aria-pressed="true"] .lb-dm-ico::after{display:none;}',
+      '.lb-dm-toggle[aria-pressed="false"] .lb-dm-ico{opacity:.7;}',
+      '.lb-dm-toggle[aria-pressed="false"] .lb-dm-ico::after{border:1.6px solid currentColor;background:#000 linear-gradient(45deg,transparent 43%,currentColor 43%,currentColor 57%,transparent 57%);}',
+      '.lb-dm-menu .lb-dm-ico::after{content:"⚙";font-size:11px;}',
+      // 1219：全屏底部感应发弹幕框（非全屏隐藏，不与笔记左栏批注框重复；全屏下移或按 Enter 浮出）
+      ".lb-dm-fsbox{display:none!important;}",
+      ".is-lb-fullscreen .lb-dm-fsbox{display:inline-flex!important;align-items:center;flex:1 1 200px;min-width:130px;max-width:460px;height:32px;margin:0 4px 0 2px;padding:0 3px 0 12px;box-sizing:border-box;border-radius:var(--lb-radius-pill,999px);background:rgb(255 255 255 / .13);border:1px solid rgb(255 255 255 / .18);order:3;transition:background-color .15s,border-color .15s;}",
+      ".is-lb-fullscreen .lb-dm-fsbox:focus-within{background:rgb(255 255 255 / .2);border-color:rgb(255 255 255 / .45);}",
+      ".is-lb-fullscreen .lb-dm-fsfield{flex:1 1 auto;min-width:72px;height:28px;padding:0 6px 0 0;border:0!important;outline:none!important;box-shadow:none!important;background:transparent!important;color:#fff!important;font:var(--lb-fs-body,13px)/1.2 var(--lb-font-body,sans-serif);}",
+      ".is-lb-fullscreen .lb-dm-fsfield::placeholder{color:rgb(255 255 255 / .62);}",
+      ".is-lb-fullscreen .lb-dm-fsbtn{flex:0 0 auto;height:26px!important;padding:0 12px!important;border:0!important;border-radius:var(--lb-radius-pill,999px)!important;background:rgb(255 255 255 / .22)!important;color:#fff!important;font:600 var(--lb-fs-small,12px)/1 var(--lb-font-body,sans-serif)!important;cursor:pointer;transition:background-color .15s;}",
+      ".is-lb-fullscreen .lb-dm-fsbtn:hover{background:rgb(255 255 255 / .34)!important;}",
+      ".is-lb-fullscreen .lb-dm-fsbtn[hidden]{display:none!important;}",
+      ".is-lb-fullscreen .lb-dm-fsretry{margin-right:4px;background:rgb(255 180 70 / .35)!important;}",
+      ".is-lb-fullscreen .lb-dm-fsbtn:disabled{opacity:.5;cursor:default;}",
+      ".is-lb-fullscreen .lb-dm-toggle{order:1;}",
+      ".is-lb-fullscreen .lb-dm-menu{order:2;}",
+      ".is-lb-fullscreen .lb-dm-panel{top:auto!important;bottom:112px!important;left:clamp(16px,calc(50% - 220px),calc(100% - 336px))!important;right:auto!important;z-index:14;}",
+      "@media (max-width: 720px){.is-lb-fullscreen .lb-dm-fsbox{flex:1 1 100%;max-width:none;order:-1;margin:0 0 4px 0;}}",
+      "@media print{.lb-dm-layer,.lb-dm-panel,.lb-dm-flash,.lb-dm-fsbox{display:none!important;}}"
+    ].join("\n");
+    function makeMeasure(doc, layer) {
+      let ctx = null, family = null;
+      try {
+        const c = doc.createElement("canvas");
+        ctx = c && typeof c.getContext === "function" ? c.getContext("2d") : null;
+      } catch {
+        ctx = null;
+      }
+      if (!ctx || typeof ctx.measureText !== "function") return estimateWidth;
+      return (text, px) => {
+        if (family === null) {
+          family = "sans-serif";
+          try {
+            const win = doc.defaultView;
+            const f = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(layer).fontFamily : "";
+            if (f) family = f;
+          } catch {
+          }
+        }
+        ctx.font = `700 ${px}px ${family}`;
+        const w = ctx.measureText(String(text)).width;
+        return Number.isFinite(w) && w > 0 ? Math.ceil(w) + 2 : estimateWidth(text, px);
+      };
+    }
+    function icoBtn(doc, cls, label) {
+      const b = doc.createElement("button");
+      b.type = "button";
+      b.className = cls + " lb-dm-icobtn";
+      b.setAttribute("aria-label", label);
+      const ico = doc.createElement("span");
+      ico.className = "lb-dm-ico";
+      ico.setAttribute("aria-hidden", "true");
+      b.appendChild(ico);
+      const t = doc.createElement("span");
+      t.className = "lb-visually-hidden";
+      t.textContent = label;
+      b.appendChild(t);
+      return b;
+    }
+    function btn(doc, cls, text) {
+      const b = doc.createElement("button");
+      b.type = "button";
+      b.className = cls;
+      b.textContent = text;
+      return b;
+    }
+    function div(doc, cls, text) {
+      const d = doc.createElement("div");
+      if (cls) d.className = cls;
+      if (text != null) d.textContent = text;
+      return d;
+    }
+    var PREVIEW_K_MIN = 0.46;
+    function previewSettings(s) {
+      return { ...s, area: 0.5, scale: 1, block: { ...s.block, bottom: true } };
+    }
+    async function attach({ plugin, media, video, note = null, bar = null, itemId = "", notice = null, preview = false } = {}) {
+      if (!plugin || !media || !video) return null;
+      const srcOf = () => video.currentSrc || typeof video.getAttribute === "function" && video.getAttribute("src") || video.src || "";
+      const sid = sourceIdOf(itemId, srcOf());
+      if (!sid) return null;
+      const adapter = plugin.app && plugin.app.vault && plugin.app.vault.adapter;
+      if (!adapter || typeof adapter.read !== "function") return null;
+      if (media.__lbDanmaku && media.__lbDanmaku.sid === sid) return media.__lbDanmaku;
+      const attachToken = Symbol("lb-dm-attach");
+      media.__lbDanmakuPending = attachToken;
+      const archivePath = (sub) => typeof plugin.archivePath === "function" ? plugin.archivePath(sub) : typeof plugin.lbPath === "function" ? plugin.lbPath(archiveLayout.archivePath(plugin.archiveDir, sub)) : archiveLayout.archivePath(plugin.archiveDir, sub);
+      const base = archivePath(`bilibili/${sid}`);
+      const meta = await readJson(adapter, base + "/meta.json");
+      if (!meta || meta.source && meta.source !== "bilibili") return null;
+      const say = (msg, kind) => {
+        try {
+          if (typeof plugin.notify === "function") {
+            plugin.notify(msg, { kind });
+            return;
+          }
+        } catch {
+        }
+        try {
+          if (typeof notice === "function") notice(msg);
+        } catch {
+        }
+      };
+      let orig = [], origState = "none", origError = "";
+      const ver = Number(meta.current_version) || 0;
+      if (ver > 0) {
+        const vdir = `raw/v${String(ver).padStart(4, "0")}`;
+        const manifest = await readJson(adapter, `${base}/${vdir}/manifest.json`);
+        const entry = manifest && Array.isArray(manifest.media) ? manifest.media.find((m) => m && m.role === "danmaku" && m.download_status === "ok" && typeof m.file === "string") : null;
+        if (entry && !/(^|\/)\.\.(\/|$)/.test(entry.file)) {
+          const file = `${base}/${entry.file}`, key = file + "#" + (entry.sha256 || entry.bytes || "");
+          try {
+            if (xmlCache.has(key)) {
+              orig = xmlCache.get(key);
+              xmlCache.delete(key);
+              xmlCache.set(key, orig);
+            } else {
+              orig = parseXml(await adapter.read(file));
+              xmlCache.set(key, orig);
+              while (xmlCache.size > 12) xmlCache.delete(xmlCache.keys().next().value);
+            }
+            origState = "ok";
+          } catch (e) {
+            origState = "failed";
+            origError = e && e.message || String(e);
+            console.error("[lb] 原弹幕没读出来", e);
+          }
+        }
+      }
+      const notesPath = `${base}/${NOTES_FILE}`;
+      const itemKey = String(meta.item_id || "bili-" + sid);
+      const notesDoc = await readNotes(adapter, notesPath);
+      if (notesDoc.broken) console.error("[lb] " + notesPath + " 读不懂，先不播批注弹幕");
+      const mine = notesDoc.items;
+      if (media.isConnected === false || video.isConnected === false) return null;
+      if (media.__lbDanmakuPending !== attachToken) return null;
+      if (media.__lbDanmaku) return media.__lbDanmaku.sid === sid ? media.__lbDanmaku : null;
+      const doc = media.ownerDocument;
+      const win = doc && doc.defaultView || (typeof window !== "undefined" ? window : null);
+      const rafFn = win && typeof win.requestAnimationFrame === "function" ? (f) => win.requestAnimationFrame(f) : (f) => setTimeout(() => f(Date.now()), 16);
+      const cafFn = win && typeof win.cancelAnimationFrame === "function" ? (id) => win.cancelAnimationFrame(id) : (id) => clearTimeout(id);
+      const nowMs = () => typeof performance !== "undefined" && performance && typeof performance.now === "function" ? performance.now() : Date.now();
+      ensureStyle(doc);
+      const slide = typeof video.closest === "function" && video.closest(".lb-slide") || video.parentElement || media;
+      const layer = div(doc, "lb-dm-layer");
+      layer.setAttribute("aria-hidden", "true");
+      slide.appendChild(layer);
+      const flash = div(doc, "lb-dm-flash");
+      slide.appendChild(flash);
+      const engine = new Engine(layer, { measure: makeMeasure(doc, layer), kMin: preview ? PREVIEW_K_MIN : 0.55 });
+      engine.setItems((preview ? orig.filter((d) => d && d.mode !== "adv") : orig).concat(mine));
+      let fsBox = null, fsField = null, fsBtn = null, fsRetryBtn = null, fsVtStamp = null, fsComposing = false, fsInFlight = 0;
+      const failedDrafts = [];
+      if (bar && !preview) {
+        fsBox = div(doc, "lb-dm-fsbox");
+        fsField = doc.createElement("input");
+        fsField.type = "text";
+        fsField.className = "lb-dm-fsfield";
+        fsField.placeholder = "发弹幕…";
+        fsField.autocomplete = "off";
+        fsField.setAttribute("aria-label", "发弹幕");
+        fsRetryBtn = btn(doc, "lb-dm-fsbtn lb-dm-fsretry", "重发");
+        fsRetryBtn.hidden = true;
+        fsBtn = btn(doc, "lb-dm-fsbtn", "发送");
+        fsBox.appendChild(fsField);
+        fsBox.appendChild(fsRetryBtn);
+        fsBox.appendChild(fsBtn);
+        bar.appendChild(fsBox);
+      }
+      const toggleBtn = icoBtn(doc, "lb-dm-toggle", "弹幕");
+      const menuBtn = icoBtn(doc, "lb-dm-menu", "弹幕设置");
+      if (bar) {
+        bar.appendChild(toggleBtn);
+        bar.appendChild(menuBtn);
+      }
+      const panel = div(doc, "lb-dm-panel");
+      panel.hidden = true;
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-label", "弹幕设置");
+      const row = (label) => {
+        const r = div(doc, "lb-dm-row");
+        r.appendChild(div(doc, "lb-dm-label", label));
+        panel.appendChild(r);
+        return r;
+      };
+      const range = (label, min, max, step, key, toVal, fromVal) => {
+        const r = row(label);
+        const input = doc.createElement("input");
+        input.type = "range";
+        input.min = String(min);
+        input.max = String(max);
+        input.step = String(step);
+        input.setAttribute("aria-label", label);
+        const val = div(doc, "lb-dm-val");
+        r.appendChild(input);
+        r.appendChild(val);
+        input.addEventListener("input", () => {
+          setSetting({ [key]: fromVal(input.value) }, false);
+        });
+        input.addEventListener("change", () => {
+          setSetting({ [key]: fromVal(input.value) }, true);
+        });
+        return { sync: (s) => {
+          input.value = String(toVal(s[key]));
+          val.textContent = Math.round(s[key] * 100) + "%";
+        }, input };
+      };
+      const seg = (label, list, key) => {
+        const r = row(label), box = div(doc, "lb-dm-seg");
+        r.appendChild(box);
+        const bs = list.map(([v, text]) => {
+          const b = btn(doc, "lb-dm-opt", text);
+          b.addEventListener("click", () => setSetting({ [key]: v }, true));
+          box.appendChild(b);
+          return [v, b];
+        });
+        return { sync: (s) => {
+          for (const [v, b] of bs) b.setAttribute("aria-pressed", String(s[key] === v));
+        }, buttons: bs };
+      };
+      const ctlOpacity = range("透明度", 10, 100, 5, "opacity", (v) => Math.round(v * 100), (x) => Number(x) / 100);
+      const ctlScale = range("字号", 50, 200, 10, "scale", (v) => Math.round(v * 100), (x) => Number(x) / 100);
+      const ctlArea = seg("显示区域", AREAS, "area");
+      const ctlSpeed = seg("滚动速度", SPEEDS, "speed");
+      const blockRow = row("屏蔽"), blockBox = div(doc, "lb-dm-seg");
+      blockRow.appendChild(blockBox);
+      const blockBtns = BLOCKS.map(([k, text]) => {
+        const b = btn(doc, "lb-dm-opt", text);
+        b.addEventListener("click", () => {
+          const cur = settingsOf(plugin);
+          setSetting({ block: { ...cur.block, [k]: !cur.block[k] } }, true);
+        });
+        blockBox.appendChild(b);
+        return [k, b];
+      });
+      const count = doc.createElement("p");
+      count.className = "lb-dm-count";
+      panel.appendChild(count);
+      const tip = doc.createElement("p");
+      tip.className = "lb-dm-tip";
+      tip.textContent = "点一下画面再按 D 开关弹幕（全屏里也能按，或点工具行的「弹」图标）。自己的弹幕 = 视频下面「发弹幕」框里发的，带细框飘，只存在本机，不会发到 B 站。";
+      panel.appendChild(tip);
+      const closeBtn = btn(doc, "lb-dm-close", "收起");
+      panel.appendChild(closeBtn);
+      media.appendChild(panel);
+      let raf = 0, lastVt = -1, baseVt = 0, baseNow = 0, flashTimer = null, destroyed = false, ro = null;
+      const alive = () => !destroyed && media.isConnected !== false && video.isConnected !== false;
+      const curTime = () => Math.max(0, Number(video.currentTime) || 0);
+      const stopLoop = () => {
+        if (raf) {
+          cafFn(raf);
+          raf = 0;
+        }
+      };
+      const loop = (now) => {
+        raf = 0;
+        if (!alive()) {
+          ctl.destroy();
+          return;
+        }
+        if (!settingsOf(plugin).on || video.paused || video.ended) return;
+        now = typeof now === "number" ? now : nowMs();
+        const vt = curTime();
+        if (vt !== lastVt) {
+          lastVt = vt;
+          baseVt = vt;
+          baseNow = now;
+        }
+        let t = baseVt + Math.min(0.25, Math.max(0, now - baseNow) / 1e3 * (Number(video.playbackRate) || 1));
+        if (t < engine.t && t > engine.t - 0.2) t = engine.t;
+        engine.frame(t);
+        raf = rafFn(loop);
+      };
+      const startLoop = () => {
+        if (!raf && alive() && settingsOf(plugin).on && !video.paused) {
+          lastVt = -1;
+          raf = rafFn(loop);
+        }
+      };
+      const syncTo = () => {
+        if (settingsOf(plugin).on) {
+          engine.reset(curTime());
+          lastVt = -1;
+        }
+      };
+      const measureLayer = () => {
+        if (typeof slide.getBoundingClientRect !== "function") return;
+        const r = slide.getBoundingClientRect();
+        if (r && r.width > 0 && r.height > 0) {
+          engine.t = curTime();
+          engine.resize(r.width, r.height);
+        }
+      };
+      const showFlash = (text) => {
+        flash.textContent = text;
+        flash.classList.add("is-on");
+        clearTimeout(flashTimer);
+        flashTimer = setTimeout(() => flash.classList.remove("is-on"), 1400);
+      };
+      const updateCount = () => {
+        const nMine = engine.items.reduce((n, d) => n + (d.mine ? 1 : 0), 0);
+        const head = origState === "ok" ? `原弹幕 ${orig.length} 条` : origState === "failed" ? `原弹幕没读出来（${origError}）` : "这条视频没存下原弹幕";
+        count.textContent = `${head} · 我的批注弹幕 ${nMine} 条` + (notesDoc.broken ? `（${NOTES_FILE} 读不懂，先没播）` : "");
+      };
+      const placePanel = () => {
+        if (!bar || typeof media.getBoundingClientRect !== "function" || typeof bar.getBoundingClientRect !== "function") return;
+        const mr = media.getBoundingClientRect(), br = bar.getBoundingClientRect();
+        if (!(mr.height > 0)) return;
+        if (br.top - mr.top > mr.height / 2) {
+          panel.style.top = "";
+          panel.style.bottom = Math.max(0, mr.bottom - br.top + 6) + "px";
+        } else {
+          panel.style.bottom = "";
+          panel.style.top = Math.max(0, br.bottom - mr.top + 6) + "px";
+        }
+      };
+      const onDocDown = (e) => {
+        const t = e && e.target;
+        if (panel.hidden || !t || panel.contains(t) || menuBtn.contains(t) || e.composedPath?.()[0]?.closest?.("#btn-dm-cfg")) return;
+        closePanel();
+      };
+      const openPanel = () => {
+        applySettings();
+        placePanel();
+        panel.hidden = false;
+        menuBtn.setAttribute("aria-expanded", "true");
+        doc.addEventListener("pointerdown", onDocDown, true);
+      };
+      const closePanel = () => {
+        if (panel.hidden) return;
+        panel.hidden = true;
+        menuBtn.setAttribute("aria-expanded", "false");
+        doc.removeEventListener("pointerdown", onDocDown, true);
+        media.__lbFsScheduleHide?.(1500);
+      };
+      function applySettings() {
+        if (!alive()) {
+          ctl.destroy();
+          return;
+        }
+        const s = settingsOf(plugin);
+        layer.style.opacity = String(s.opacity);
+        layer.hidden = !s.on;
+        media.classList.toggle("lb-dm-off", !s.on);
+        toggleBtn.setAttribute("aria-pressed", String(s.on));
+        toggleBtn.setAttribute("aria-label", s.on ? "弹幕：开（点一下关；也可按 D）" : "弹幕：关（点一下开；也可按 D）");
+        const wasOn = ctl.on;
+        ctl.on = s.on;
+        engine.setSettings(preview ? previewSettings(s) : s);
+        if (s.on) {
+          if (!wasOn) syncTo();
+          startLoop();
+        } else {
+          stopLoop();
+          engine.clear();
+        }
+        ctlOpacity.sync(s);
+        ctlScale.sync(s);
+        ctlArea.sync(s);
+        ctlSpeed.sync(s);
+        for (const [k, b] of blockBtns) b.setAttribute("aria-pressed", String(s.block[k]));
+        updateCount();
+      }
+      async function setSetting(patch, save) {
+        const s = plugin.settings || (plugin.settings = {});
+        const prev = settingsOf(plugin);
+        const next = normalizeSettings({ ...prev, ...patch, block: { ...prev.block, ...patch.block || {} } });
+        s.media = { ...s.media || {}, danmaku: next };
+        broadcast();
+        if (!save) return true;
+        try {
+          if (typeof plugin.markSettingDirty === "function") plugin.markSettingDirty("media");
+          if (typeof plugin.saveSettings === "function") await plugin.saveSettings();
+          return true;
+        } catch (e) {
+          const cur = plugin.settings || s;
+          cur.media = { ...cur.media || {}, danmaku: prev };
+          broadcast();
+          say("没保存上，开关已拨回原来的位置：" + (e && e.message || e), "error");
+          return false;
+        }
+      }
+      const toggle = async (fromKey) => {
+        const on = !settingsOf(plugin).on;
+        const p = setSetting({ on }, true);
+        if (fromKey) showFlash(on ? "弹幕：开（再按 D 关）" : "弹幕：关（再按 D 开）");
+        return p;
+      };
+      const justSentIds = /* @__PURE__ */ new Set();
+      function setMine(next) {
+        const cur = new Map(engine.items.filter((d) => d.mine).map((d) => [d.id, d]));
+        const now = curTime(), on = settingsOf(plugin).on;
+        const fresh = [];
+        for (const d of next) {
+          const forced = justSentIds.has(d.id);
+          if (forced) justSentIds.delete(d.id);
+          const old = cur.get(d.id);
+          if (old && old.text === d.text && old.time === d.time) {
+            cur.delete(d.id);
+            continue;
+          }
+          if (old) {
+            engine.removeItem(old);
+            cur.delete(d.id);
+          } else if (on && (forced || Math.abs(d.time - now) <= 3)) {
+            fresh.push(d);
+            continue;
+          }
+          const idx = upperBound(engine.items, d.time);
+          engine.items.splice(idx, 0, d);
+          if (idx <= engine.next) engine.next++;
+          if (on && old && d.time <= engine.t && engine.t - d.time < engine.dur) engine.emit(d, d.time);
+        }
+        for (const old of cur.values()) engine.removeItem(old);
+        for (const d of fresh) {
+          if (Math.abs(engine.t - now) > 0.25) engine.reset(now);
+          engine.insertNow(d, now);
+        }
+        if (on && video.paused) engine.place(engine.t);
+        updateCount();
+      }
+      const ws = plugin.app && plugin.app.workspace;
+      let wsRef = null;
+      if (ws && typeof ws.on === "function") {
+        wsRef = ws.on(ANNOT_EVENT, (id, data) => {
+          if (String(id || "") !== itemKey || !alive()) return;
+          try {
+            setMine(annotationItems(data));
+          } catch (e) {
+            console.error("[lb] 批注弹幕没换上", e);
+          }
+        });
+      }
+      async function send(rawText, vtOverride = null) {
+        const body = String(rawText == null ? "" : rawText).trim();
+        if (!body) return null;
+        const vt = vtOverride != null && Number.isFinite(Number(vtOverride)) ? Number(vtOverride) : curTime();
+        const res = await appendNoteDanmaku({ adapter, plugin, notesPath, itemKey, text: body, videoT: vt });
+        if (!res || !alive()) return res;
+        notesDoc.broken = false;
+        justSentIds.add(res.entry.id);
+        const payload = { annotations: res.doc.annotations, deleted: Array.isArray(res.doc.deleted) ? res.doc.deleted : [] };
+        if (ws && typeof ws.trigger === "function") {
+          try {
+            ws.trigger(ANNOT_EVENT, itemKey, payload);
+          } catch (e) {
+            console.error("[lb] 弹幕事件广播出错", e);
+          }
+        }
+        if (justSentIds.has(res.entry.id)) setMine(annotationItems(payload));
+        showFlash(settingsOf(plugin).on ? "已发送弹幕" : "已发送弹幕（当前隐藏，按 D 显示）");
+        return res.entry;
+      }
+      function syncRetryUi() {
+        if (!fsRetryBtn) return;
+        fsRetryBtn.hidden = failedDrafts.length === 0;
+        if (failedDrafts.length > 0) fsRetryBtn.textContent = failedDrafts.length > 1 ? `重发(${failedDrafts.length})` : "重发";
+      }
+      function popFailedToField() {
+        if (!fsField || !failedDrafts.length || String(fsField.value || "").trim()) return false;
+        const item = failedDrafts.shift();
+        syncRetryUi();
+        fsField.value = item.raw;
+        fsVtStamp = item.vt;
+        return true;
+      }
+      async function retryFailed() {
+        if (!failedDrafts.length) return null;
+        if (!String(fsField?.value || "").trim()) {
+          popFailedToField();
+          return submitFs();
+        }
+        const batch = failedDrafts.splice(0, failedDrafts.length);
+        syncRetryUi();
+        fsInFlight++;
+        if (fsRetryBtn) fsRetryBtn.disabled = true;
+        try {
+          for (let i = 0; i < batch.length; i++) {
+            try {
+              await send(batch[i].body, batch[i].vt);
+            } catch (err) {
+              failedDrafts.unshift(...batch.slice(i));
+              syncRetryUi();
+              say(`重发仍失败（暂存 ${failedDrafts.length} 条未丢，点「重发」可再试）：` + (err && err.message || err), "error");
+              return null;
+            }
+          }
+          syncRetryUi();
+          return true;
+        } finally {
+          fsInFlight = Math.max(0, fsInFlight - 1);
+          if (fsRetryBtn) fsRetryBtn.disabled = false;
+        }
+      }
+      async function submitFs() {
+        if (!fsField) return null;
+        const submittedRaw = String(fsField.value || "");
+        const body = submittedRaw.trim();
+        if (!body) {
+          if (failedDrafts.length) return retryFailed();
+          try {
+            fsField.blur?.();
+          } catch {
+          }
+          media.__lbFsSleepDock?.();
+          return null;
+        }
+        const vt = fsVtStamp != null ? fsVtStamp : curTime();
+        fsField.value = "";
+        fsVtStamp = null;
+        fsInFlight++;
+        if (fsBtn) fsBtn.disabled = true;
+        try {
+          const entry = await send(body, vt);
+          const hasNewInput = !!String(fsField.value || "").trim();
+          if (!hasNewInput && !failedDrafts.length && fsInFlight <= 1) {
+            try {
+              fsField.blur?.();
+            } catch {
+            }
+            media.__lbFsScheduleHide?.(1200);
+          } else if (!hasNewInput && failedDrafts.length && fsInFlight <= 1) {
+            popFailedToField();
+          }
+          return entry;
+        } catch (err) {
+          const errMsg = err && err.message || err;
+          if (!String(fsField.value || "").trim()) {
+            fsField.value = submittedRaw;
+            fsVtStamp = vt;
+            say("弹幕没发出去，内容还在输入框里：" + errMsg, "error");
+          } else {
+            failedDrafts.push({ raw: submittedRaw, body, vt });
+            syncRetryUi();
+            say(`上一条弹幕没发出去，已暂存（共 ${failedDrafts.length} 条，点「重发」或发完当前条后自动回填）：` + errMsg, "error");
+          }
+          return null;
+        } finally {
+          fsInFlight = Math.max(0, fsInFlight - 1);
+          if (fsBtn) fsBtn.disabled = fsInFlight > 0;
+        }
+      }
+      if (fsField && fsBtn) {
+        fsField.addEventListener("focus", () => {
+          if (!String(fsField.value || "").trim() || fsVtStamp == null) fsVtStamp = curTime();
+        });
+        fsField.addEventListener("input", () => {
+          if (!String(fsField.value || "").trim()) fsVtStamp = null;
+          else if (fsVtStamp == null) fsVtStamp = curTime();
+        });
+        fsField.addEventListener("compositionstart", () => {
+          fsComposing = true;
+        });
+        fsField.addEventListener("compositionend", () => {
+          fsComposing = false;
+        });
+        fsField.addEventListener("keydown", (e) => {
+          if (!e) return;
+          if (e.isComposing || fsComposing || e.keyCode === 229) {
+            e.stopPropagation?.();
+            return;
+          }
+          if (e.key === "Enter") {
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            submitFs();
+            return;
+          }
+          if (e.key === "Escape" || e.key === "Esc") {
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            try {
+              fsField.blur?.();
+            } catch {
+            }
+            media.__lbFsSleepDock?.();
+            return;
+          }
+          e.stopPropagation?.();
+        });
+        fsBtn.addEventListener("pointerdown", (e) => {
+          e?.preventDefault?.();
+        });
+        fsBtn.addEventListener("click", (e) => {
+          e?.preventDefault?.();
+          e?.stopPropagation?.();
+          submitFs();
+        });
+        if (fsRetryBtn) {
+          fsRetryBtn.addEventListener("pointerdown", (e) => {
+            e?.preventDefault?.();
+          });
+          fsRetryBtn.addEventListener("click", (e) => {
+            e?.preventDefault?.();
+            e?.stopPropagation?.();
+            retryFailed();
+          });
+        }
+      }
+      const onKey = (e) => {
+        if (!alive()) {
+          ctl.destroy();
+          return;
+        }
+        if (!e || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+        const t = e.target;
+        const fs2 = doc && doc.fullscreenElement === media || media.classList.contains("is-lb-fullscreen");
+        if ((e.key === "Escape" || e.key === "Esc") && !panel.hidden) {
+          if (fs2 || t && (panel.contains(t) || media.contains(t))) {
+            e.preventDefault();
+            e.stopPropagation?.();
+            closePanel();
+            if (!fs2) menuBtn.focus?.();
+            return;
+          }
+        }
+        const inEditable = !!(t && typeof t.closest === "function" && t.closest('input, textarea, select, [contenteditable="true"], .cm-editor'));
+        if (inEditable) return;
+        if (fs2 && e.key === "Enter" && fsField && !(t && typeof t.closest === "function" && t.closest("button, a, summary"))) {
+          e.preventDefault();
+          e.stopPropagation?.();
+          if (typeof media.__lbFsWakeDock === "function") media.__lbFsWakeDock({ focusInput: true });
+          else {
+            media.classList.add("lb-fs-dock-on");
+            try {
+              fsField.focus?.();
+            } catch {
+            }
+          }
+          return;
+        }
+        if (e.key !== "d" && e.key !== "D") return;
+        const inMedia = !!(t && typeof media.contains === "function" && media.contains(t));
+        if (!inMedia && !fs2) return;
+        e.preventDefault();
+        toggle(true);
+      };
+      doc.addEventListener("keydown", onKey);
+      const blurAfterMouse = (b, e) => {
+        if (e && e.detail && typeof b.blur === "function") b.blur();
+      };
+      toggleBtn.addEventListener("click", (e) => {
+        blurAfterMouse(toggleBtn, e);
+        toggle(false);
+      });
+      menuBtn.addEventListener("click", (e) => {
+        blurAfterMouse(menuBtn, e);
+        if (panel.hidden) openPanel();
+        else closePanel();
+      });
+      closeBtn.addEventListener("click", () => closePanel());
+      const onPlay = () => {
+        lastVt = -1;
+        startLoop();
+      };
+      const onPause = () => {
+        stopLoop();
+        if (settingsOf(plugin).on) engine.place(engine.t);
+      };
+      const onSeeked = () => {
+        syncTo();
+        if (!video.paused) startLoop();
+      };
+      const onReset = () => {
+        engine.t = 0;
+        syncTo();
+      };
+      video.addEventListener("play", onPlay);
+      video.addEventListener("playing", onPlay);
+      video.addEventListener("pause", onPause);
+      video.addEventListener("ended", onPause);
+      video.addEventListener("seeked", onSeeked);
+      video.addEventListener("emptied", onReset);
+      const RO = win && win.ResizeObserver;
+      if (typeof RO === "function") {
+        try {
+          ro = new RO(() => measureLayer());
+          ro.observe(slide);
+        } catch {
+          ro = null;
+        }
+      }
+      const ctl = {
+        sid,
+        itemId: itemKey,
+        media,
+        video,
+        layer,
+        panel,
+        fsBox,
+        fsField,
+        fsBtn,
+        fsRetryBtn,
+        failedDrafts,
+        toggleBtn,
+        menuBtn,
+        engine,
+        on: false,
+        applySettings,
+        setSetting,
+        toggle,
+        setMine,
+        send,
+        retryFailed,
+        openPanel,
+        closePanel,
+        get origState() {
+          return origState;
+        },
+        // 测试用：不等 rAF，按给定时间画一帧
+        tick(t) {
+          engine.frame(t);
+        },
+        destroy() {
+          if (destroyed) return;
+          destroyed = true;
+          cinema?.();
+          stopLoop();
+          clearTimeout(flashTimer);
+          try {
+            if (ro) ro.disconnect();
+          } catch {
+          }
+          try {
+            if (wsRef && ws && typeof ws.offref === "function") ws.offref(wsRef);
+          } catch {
+          }
+          doc.removeEventListener("keydown", onKey);
+          doc.removeEventListener("pointerdown", onDocDown, true);
+          for (const [t, fn] of [["play", onPlay], ["playing", onPlay], ["pause", onPause], ["ended", onPause], ["seeked", onSeeked], ["emptied", onReset]]) video.removeEventListener(t, fn);
+          engine.clear();
+          for (const el of [layer, flash, panel, fsBox, toggleBtn, menuBtn]) {
+            try {
+              if (el) el.remove();
+            } catch {
+            }
+          }
+          media.classList.remove("lb-dm-off");
+          if (media.__lbDanmaku === ctl) media.__lbDanmaku = null;
+          if (media.__lbDanmakuPending === attachToken) media.__lbDanmakuPending = null;
+          live.delete(ctl);
+        }
+      };
+      media.__lbDanmaku = ctl;
+      const cinema = fsBox && doc.defaultView?.MutationObserver && require_bili_hud()({
+        media,
+        video,
+        bar,
+        ctl,
+        plugin,
+        meta,
+        panel,
+        say,
+        readStar: async () => !!(await readNotesDisk(adapter, notesPath)).doc?.starred
+      });
+      live.add(ctl);
+      measureLayer();
+      applySettings();
+      return ctl;
+    }
+    function broadcast() {
+      for (const c of [...live]) {
+        if (c.media.isConnected === false) {
+          c.destroy();
+          continue;
+        }
+        try {
+          c.applySettings();
+        } catch (e) {
+          console.error("[lb] 弹幕设置没换上", e);
+        }
+      }
+    }
+    function destroyAll() {
+      for (const c of [...live]) c.destroy();
+      xmlCache.clear();
+    }
+    module2.exports = {
+      withNotesLocks,
+      attach,
+      appendNoteDanmaku,
+      previewSettings,
+      PREVIEW_K_MIN,
+      destroyAll,
+      broadcast,
+      normalizeSettings,
+      parseXml,
+      parseAdv,
+      sourceIdOf,
+      annotationItems,
+      readNotes,
+      Engine,
+      controllers: live,
+      DEFAULTS,
+      AREAS,
+      SPEEDS,
+      NOTES_FILE,
+      ANNOT_EVENT,
+      ADV_MAX,
+      AWAKE_MS,
+      SCROLL_SEC,
+      FIX_SEC,
+      MAX_LIVE,
+      estimateWidth,
+      lowerBound,
+      upperBound
+    };
+  }
+});
+
+// obsidian-plugins/link-brain-actions/remote-ui.js
+var require_remote_ui = __commonJS({
+  "obsidian-plugins/link-brain-actions/remote-ui.js"(exports2, module2) {
+    "use strict";
+    var archiveLayout = require_archive_layout();
+    var REMOTE_DEFAULTS = { "enabled": false, "domain": "", "port": 18071, "folders": ["@xhs"] };
+    var XHS = "@xhs";
+    var XHS_LABEL = "收藏库（小红书 · B 站）";
+    var DOMAIN_RE = /^https:\/\/([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+    var DOCS_URL = "https://github.com/CyberMist123/link-brain/blob/main/docs/remote-access.md";
+    var CLIENTS = [
+      ["claude-code", "Claude Code", "local"],
+      ["claude-desktop", "Claude Desktop", "local"],
+      ["claude-ai", "claude.ai", "web"],
+      ["chatgpt", "ChatGPT", "web"],
+      ["other", "其他 AI 软件", "other"]
+    ];
+    var WEB_STEPS = {
+      "claude-ai": [
+        "claude.ai（网页 / 手机 App）：设置 → Connectors → Add custom connector，名字填 LWA，URL 粘「连接地址」，点 Add。",
+        "点 Connect，会打开这台电脑上的授权页：粘贴口令 →「允许连接」，自动跳回就连上了。",
+        "聊天里在工具菜单打开 LWA，说「在我的收藏里搜……」试一句。"
+      ],
+      chatgpt: [
+        "ChatGPT：设置 → Apps & Connectors → Advanced settings，打开 Developer mode。",
+        "回到 Apps & Connectors → Create：名字 LWA，MCP Server URL（服务器地址那一格）粘「连接地址」；Authentication 选会弹授权页的那一项（不是 No authentication），勾「我信任这个应用」，Create。",
+        "弹出授权页：粘贴口令 →「允许连接」。新对话里在 + → 更多 选上 LWA 再提问。"
+      ]
+    };
+    function scopeLabel(scope) {
+      const granted = (scope ?? "read").split(" ");
+      if (!scope && scope !== void 0) return "暂无有效授权";
+      const extra = [];
+      if (granted.includes("edit")) extra.push("可编辑主题和选集");
+      if (granted.includes("model")) extra.push("可用模型（可能收费）");
+      return extra.length ? extra.join(" · ") : "只读";
+    }
+    function webGuideText(url) {
+      const list = (a) => a.map((x, k) => `${k + 1}. ${x}`).join("\n");
+      return [
+        "LWA 收藏库（远程 MCP 默认只读，可分别授权编辑主题与选集、使用模型）",
+        "连接地址：" + (url || "还没填网址——先在 LWA 设置「CLI 与外接 MCP → 网页端」里填"),
+        "",
+        ...CLIENTS.filter((c) => c[2] === "web").flatMap(([id, name]) => [name + "：", list(WEB_STEPS[id]), ""]),
+        "用的时候说「在我的收藏里搜……」。"
+      ].join("\n");
+    }
+    function normalizeRemote(raw) {
+      const out = JSON.parse(JSON.stringify(REMOTE_DEFAULTS));
+      if (!raw || typeof raw !== "object") return out;
+      out.enabled = raw.enabled === true;
+      if (typeof raw.domain === "string") out.domain = raw.domain;
+      const port = parseInt(raw.port, 10);
+      if (port >= 1024 && port <= 65535) out.port = port;
+      if (Array.isArray(raw.folders)) out.folders = [...new Set(raw.folders.filter((f) => typeof f === "string" && f.trim()).map((f) => f.trim()))];
+      return out;
+    }
+    function cleanDomain(text) {
+      const t = String(text || "").trim().replace(/\/+$/, "").toLowerCase();
+      if (!t) return "";
+      return DOMAIN_RE.test(t) ? t : null;
+    }
+    function isExternal(f) {
+      return /^[A-Za-z]:[\\/]/.test(f) || f.startsWith("\\\\") || process.platform !== "win32" && f.startsWith("/");
+    }
+    function fmtTime(ts) {
+      return ts ? String(ts).replace("T", " ").slice(5, 16) : "";
+    }
+    var ACCESS_TOOL = {
+      search: "搜索",
+      read: "读",
+      image: "看原图",
+      files: "浏览文件夹",
+      topics: "星标主题",
+      selections: "暗号",
+      recent: "最近收藏",
+      history: "搜索历史",
+      ask: "问收藏",
+      read_asset: "看原图",
+      list: "列目录",
+      mcp: "连接",
+      http: "请求",
+      "oauth.register": "注册客户端",
+      "oauth.approve": "授权",
+      "oauth.token": "换令牌"
+    };
+    var ACCESS_CODE = {
+      BAD_TOKEN: "令牌无效或已撤销",
+      BAD_PASSPHRASE: "口令不对",
+      LOCKED: "口令错太多次，暂时锁定",
+      BAD_HOST: "地址没登记",
+      BAD_ORIGIN: "来自别的网页",
+      RATE_LIMITED: "太频繁",
+      NOT_SHARED: "不在开放的文件夹里",
+      FORBIDDEN: "禁止读取",
+      INVALID_PATH: "路径不合法",
+      NOT_FOUND: "没有这个文件",
+      NOT_TEXT: "不是文本文件",
+      BAD_PKCE: "PKCE 校验没过",
+      NOT_OPEN: "收藏库没开放",
+      DISABLED: "这个功能没开",
+      UNKNOWN_TOOL: "没有这个工具"
+    };
+    function accessLine(r) {
+      const what = ACCESS_TOOL[r.tool] || r.tool || "";
+      const res = r.status === "ok" ? "成功" : (r.status === "denied" ? "拒绝" : "出错") + (r.code ? "（" + (ACCESS_CODE[r.code] || r.code) + "）" : "");
+      return [fmtTime(r.ts), r.client || "未授权", what, r.path || "", res].filter(Boolean).join(" · ");
+    }
+    function vaultRelative(folderPath, lbRoot) {
+      const p = String(folderPath || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      const root = String(lbRoot || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      if (!p) return null;
+      if (!root) return p;
+      if (p === root) return null;
+      return p.startsWith(root + "/") ? p.slice(root.length + 1) : null;
+    }
+    module2.exports = function remoteUI(obsidian2, plugin) {
+      const { Setting: Setting2, Notice: Notice3, Modal: Modal2, FuzzySuggestModal, TFolder } = obsidian2;
+      const run = (args, opts = {}) => plugin.runPy(["-m", "link_brain", "remote", ...args], { label: "远程 MCP", fallback: "远程 MCP 命令没有结果", ...opts });
+      const settingsArgs = () => {
+        try {
+          return ["--settings", require("path").join(plugin.app.vault.adapter.getBasePath(), plugin.manifest.dir, "data.json")];
+        } catch {
+          return [];
+        }
+      };
+      const s = () => plugin.settings.remote;
+      let fresh = false;
+      async function syncFromDisk() {
+        const raw = await plugin.loadData();
+        plugin.settings.remote = normalizeRemote(raw && raw.remote);
+        return plugin.settings.remote;
+      }
+      async function saveRemote(mutate) {
+        const r = await syncFromDisk();
+        mutate(r);
+        fresh = true;
+        try {
+          await plugin.saveSettings();
+        } finally {
+          fresh = false;
+        }
+        return r;
+      }
+      const copy = async (text, what) => {
+        await navigator.clipboard.writeText(text);
+        new Notice3("已复制" + what);
+      };
+      async function act(args, failPrefix, opts = {}) {
+        try {
+          const { json } = await run(args, opts);
+          if (json && json.ok) return json;
+          new Notice3(failPrefix + "：" + (json && json.message || "没有原因"), 1e4);
+          return json || { ok: false };
+        } catch (e) {
+          new Notice3(failPrefix + "：" + e.message, 1e4);
+          return { ok: false, message: e.message };
+        }
+      }
+      async function connectCmd(args, failPrefix) {
+        try {
+          const { json } = await plugin.runPy(["-m", "link_brain", "connect", ...args], { label: "连接 AI", fallback: "连接命令没有结果", timeoutMs: 12e4, okCodes: [0, 1] });
+          if (json && !json.ok && failPrefix) new Notice3(failPrefix + "：" + (json.message || "没有原因"), 1e4);
+          return json || { ok: false, message: "没有结果" };
+        } catch (e) {
+          if (failPrefix) new Notice3(failPrefix + "：" + e.message, 1e4);
+          return { ok: false, message: e.message };
+        }
+      }
+      class TextModal extends Modal2 {
+        constructor(title, build) {
+          super(plugin.app);
+          this.title = title;
+          this.build = build;
+        }
+        onOpen() {
+          this.contentEl.empty();
+          this.contentEl.createEl("h3", { text: this.title });
+          this.build(this.contentEl, this);
+        }
+        onClose() {
+          this.contentEl.empty();
+        }
+      }
+      function passphraseModal(done) {
+        new TextModal("设一个口令", (el, modal) => {
+          el.createEl("p", { cls: "setting-item-description", text: "网页版 AI 第一次连接时，授权页会让你输这个口令。至少 8 个字。" });
+          el.createEl("p", { cls: "setting-item-description", text: "口令只加密存在这台电脑上，不进插件设置。改口令不影响已经连上的；想让某个重新授权，在「已经连上的网页版」里断开它。" });
+          const a = el.createEl("input", { type: "password", attr: { placeholder: "新口令", autocomplete: "new-password" } });
+          const b = el.createEl("input", { type: "password", attr: { placeholder: "再输一次", autocomplete: "new-password" } });
+          for (const i of [a, b]) {
+            i.style.width = "100%";
+            i.style.marginBottom = "8px";
+          }
+          const msg = el.createEl("p", { cls: "setting-item-description" });
+          new Setting2(el).addButton((btn) => btn.setButtonText("保存口令").setCta().onClick(async () => {
+            if (a.value.length < 8) {
+              msg.setText("至少 8 个字符");
+              return;
+            }
+            if (a.value !== b.value) {
+              msg.setText("两次输的不一样");
+              return;
+            }
+            btn.setDisabled(true);
+            const r = await act(["passphrase"], "口令没保存上", { input: JSON.stringify({ passphrase: a.value }) });
+            a.value = "";
+            b.value = "";
+            if (r.ok) {
+              new Notice3(r.message || "口令已保存");
+              modal.close();
+              done && done();
+            } else {
+              msg.setText(r.message || "没保存上");
+              btn.setDisabled(false);
+            }
+          }));
+        }).open();
+      }
+      async function confirmModal(title, text, okText, onOk) {
+        if (await plugin.confirm({ title, body: text, ok: okText, danger: true })) await onOk();
+      }
+      async function pickFolder() {
+        try {
+          const electron = require("electron");
+          const remote = electron.remote || (() => {
+            try {
+              return require("@electron/remote");
+            } catch {
+              return null;
+            }
+          })();
+          if (remote && remote.dialog) {
+            const r = await remote.dialog.showOpenDialog({ properties: ["openDirectory"] });
+            return r && !r.canceled && r.filePaths && r.filePaths[0] ? r.filePaths[0] : null;
+          }
+        } catch (e) {
+          if (e && e.code !== "MODULE_NOT_FOUND") console.warn("[lb] Electron 文件夹对话框不可用", e);
+        }
+        try {
+          const { json } = await plugin.runPy(
+            ["-m", "link_brain", "pick-folder", "--title", "选一个要开放给 AI 的文件夹"],
+            { label: "选文件夹", fallback: "选文件夹的对话框没弹出来", timeoutMs: 15 * 6e4, okCodes: [0, 1] }
+          );
+          if (json && json.ok) return json.canceled ? "" : json.path || "";
+          new Notice3(json && json.message || "选文件夹的对话框没弹出来：请直接粘贴路径", 1e4);
+        } catch (e) {
+          new Notice3("选文件夹的对话框没弹出来：" + e.message + "。请直接粘贴路径", 1e4);
+        }
+        return null;
+      }
+      function pickVaultFolder() {
+        return new Promise((resolve) => {
+          const all = (plugin.app.vault.getAllLoadedFiles ? plugin.app.vault.getAllLoadedFiles() : []).filter((f) => (TFolder ? f instanceof TFolder : Array.isArray(f.children)) && f.path && !f.path.split("/").some((seg) => seg.startsWith(".")));
+          const items = all.map((f) => ({ path: f.path, rel: vaultRelative(f.path, plugin.lbRoot || "") })).filter((x) => x.rel && !archiveLayout.isInternalTop(x.rel.split("/", 1)[0]));
+          if (!FuzzySuggestModal) {
+            resolve(null);
+            return;
+          }
+          let chosen = null;
+          class FolderModal extends FuzzySuggestModal {
+            getItems() {
+              return items;
+            }
+            getItemText(item) {
+              return item.rel;
+            }
+            onChooseItem(item) {
+              chosen = item.rel;
+            }
+            onClose() {
+              setTimeout(() => resolve(chosen), 0);
+            }
+          }
+          const m = new FolderModal(plugin.app);
+          try {
+            m.setPlaceholder("搜库里的文件夹（回车开放给 AI）");
+          } catch {
+          }
+          m.open();
+        });
+      }
+      async function addFolder(raw, after) {
+        const p = String(raw || "").trim().replace(/[\\/]+$/, "");
+        if (!p) return false;
+        if (isExternal(p)) {
+          const chk = await act(["folders", "--check", p], "不能开放");
+          if (!chk.ok) return false;
+        } else if (/^[A-Za-z]:/.test(p) || p.startsWith("..")) {
+          new Notice3("库内文件夹用「从库内选…」，库外的要完整路径（比如 D:\\笔记）", 8e3);
+          return false;
+        }
+        await saveRemote((x) => {
+          if (!x.folders.includes(p)) x.folders.push(p);
+        });
+        new Notice3("已开放「" + p + "」" + (s().enabled ? "，几秒内生效" : ""));
+        after && after();
+        return true;
+      }
+      function showToken(token) {
+        new TextModal("新的访问令牌", (el, modal) => {
+          el.createEl("p", { text: "只显示这一次，关掉就看不到了：现在复制，填进那个软件的「访问令牌」一格（有的软件叫 Authorization 请求头：Bearer <令牌>）。" });
+          const code = el.createEl("code", { text: token });
+          code.style.cssText = "display:block;word-break:break-all;user-select:all;padding:8px;";
+          new Setting2(el).addButton((b) => b.setButtonText("复制").setCta().onClick(() => copy(token, "访问令牌"))).addButton((b) => b.setButtonText("关闭").onClick(() => modal.close()));
+        }).open();
+      }
+      function showManual(command) {
+        new TextModal("这台电脑要手动启动远程访问", (el, modal) => {
+          el.createEl("p", { text: "这台电脑不是 Windows，没法自动在后台常驻。开关已经打开；请在终端里运行下面这条命令（想开机自动运行，把它加进系统的开机启动项）：" });
+          const code = el.createEl("code", { text: command });
+          code.style.cssText = "display:block;word-break:break-all;user-select:all;padding:8px;";
+          new Setting2(el).addButton((b) => b.setButtonText("复制").setCta().onClick(() => copy(command, "命令"))).addButton((b) => b.setButtonText("关闭").onClick(() => modal.close()));
+        }).open();
+      }
+      function xhsToggle(row, tab = null) {
+        if (tab && typeof tab.help === "function") tab.help(row, ".obsidian、隐藏文件夹、插件设置、密钥、数据库和日志永远不开放，开了也读不到。");
+        row.settingEl?.addClass?.("lb-xhs-open");
+        row.addToggle((t) => {
+          let reverting = false;
+          t.setValue((s().folders || []).includes(XHS)).onChange(async (v) => {
+            if (reverting) return;
+            try {
+              await saveRemote((x) => {
+                x.folders = v ? [.../* @__PURE__ */ new Set([...x.folders, XHS])] : x.folders.filter((f) => f !== XHS);
+              });
+            } catch (e) {
+              reverting = true;
+              try {
+                t.setValue(!v);
+              } catch {
+              } finally {
+                reverting = false;
+              }
+              new Notice3("没保存上，开关已拨回原来的位置：" + e.message, 8e3);
+              return;
+            }
+            new Notice3((v ? "已开放" : "已不再开放") + "收藏库" + (s().enabled ? "，几秒内生效" : ""));
+          });
+        });
+        return row;
+      }
+      async function setEnabled(v) {
+        await saveRemote((x) => {
+          x.enabled = v;
+        });
+        if (v) {
+          const res2 = await act(["enable", ...settingsArgs()], "没启用上");
+          if (res2.ok) {
+            new Notice3(res2.message || "已启用");
+            return true;
+          }
+          if (res2.code === "SKIPPED.NOT_CONFIGURED" && res2.command) {
+            showManual(res2.command);
+            return true;
+          }
+          await saveRemote((x) => {
+            x.enabled = false;
+          });
+          return false;
+        }
+        const res = await act(["disable"], "没停干净");
+        if (res.ok) new Notice3(res.message || "已停用");
+        return true;
+      }
+      function renderAdvancedInto(container, tab = null) {
+        if (!plugin.settings.remote) plugin.settings.remote = normalizeRemote(null);
+        const box = container.createDiv({ cls: "lb-remote-adv" });
+        const help = (row, text) => tab && typeof tab.help === "function" ? tab.help(row, text) : null;
+        const redraw = async () => {
+          await syncFromDisk();
+          box.empty();
+          draw();
+        };
+        const draw = () => {
+          const r = s();
+          const st = new Setting2(box).setName("远程访问的运行情况").setDesc("读取中…");
+          st.addExtraButton((b) => b.setIcon("refresh-cw").setTooltip("刷新").onClick(() => redraw()));
+          const portRow = new Setting2(box).setName("端口").setDesc("这台电脑上远程访问服务用的端口（1024–65535）。");
+          help(portRow, "你的隧道（Cloudflare / Tailscale）那头要指到同一个端口。");
+          portRow.addText((t) => {
+            t.setValue(String(r.port));
+            t.inputEl.addEventListener("change", async () => {
+              const p = parseInt(t.inputEl.value, 10);
+              if (!(p >= 1024 && p <= 65535)) {
+                new Notice3("端口要在 1024–65535 之间", 8e3);
+                t.setValue(String(r.port));
+                return;
+              }
+              if (p === r.port) return;
+              await saveRemote((x) => {
+                x.port = p;
+              });
+              if (s().enabled) {
+                const res = await act(["restart"], "端口已保存，但服务没重启上");
+                if (res.ok) new Notice3("端口已改成 " + p + "，服务已重启（隧道那头也要跟着改）");
+              } else new Notice3("端口已保存");
+              redraw();
+            });
+          });
+          const tokSet = new Setting2(box).setName("访问令牌（给不支持口令的软件）").setDesc("默认只读。下方开关仅影响本次生成的令牌，不改变已有连接。");
+          help(tokSet, "放进那个软件的「访问令牌」一格（有的软件叫 Authorization 请求头：Bearer <令牌>）。");
+          let label = "", edit = false, model = false;
+          new Setting2(box).setName("新令牌可编辑主题和选集").setDesc("可新建、修改或删除主题，保存或覆盖选集。不能删除收藏原文。").addToggle((t) => t.setValue(false).onChange((v) => {
+            edit = v;
+          }));
+          new Setting2(box).setName("新令牌可调用模型").setDesc("问收藏、语义检索和主题扩词可能产生费用。两个开关都关闭时只读。").addToggle((t) => t.setValue(false).onChange((v) => {
+            model = v;
+          }));
+          tokSet.addText((t) => t.setPlaceholder("备注（可选）").onChange((v) => label = v));
+          tokSet.addButton((b) => b.setButtonText("生成（只显示一次）").onClick(async () => {
+            b.setDisabled(true);
+            const args = ["token", "new", "--label", label || "访问令牌"];
+            if (edit) args.push("--allow-edit");
+            if (model) args.push("--allow-model");
+            const res = await act(args, "没生成出来");
+            b.setDisabled(false);
+            if (res.ok && res.token) showToken(res.token);
+            redraw();
+          }));
+          const tokBox = box.createDiv();
+          const revoke = new Setting2(box).setName("全部断开").setDesc("所有连上的软件和访问令牌都会立刻失效；口令不变。");
+          revoke.addButton((b) => b.setButtonText("全部断开（都要重新授权）").setWarning().onClick(() => confirmModal(
+            "全部断开？",
+            "claude.ai / ChatGPT 等所有连上的软件、所有访问令牌马上失效，要重新授权才能再连。口令不变。",
+            "全部断开",
+            async () => {
+              const res = await act(["revoke-all"], "没断开");
+              if (res.ok) new Notice3(res.message || "已全部断开");
+              redraw();
+            }
+          )));
+          const taskLine = box.createEl("p", { cls: "setting-item-description" });
+          box.createDiv({ cls: "setting-item-name", text: "访问记录" }).style.marginTop = "12px";
+          const recent = box.createDiv({ cls: "setting-item-description lb-remote-recent" });
+          recent.setText("读取中…");
+          if (tab && typeof tab.addTestButton === "function") tab.addTestButton(box, "测一下本机的连接程序（MCP）", ["-m", "link_brain", "selftest", "mcp"]);
+          (async () => {
+            let j = null;
+            try {
+              ({ json: j } = await run(["status", ...settingsArgs()], { timeoutMs: 3e4, fallback: "读不到状态" }));
+            } catch (e) {
+              st.setDesc("");
+              if (typeof plugin.failBox === "function") plugin.failBox(st.descEl, "", e, () => redraw());
+              recent.setText("");
+              return;
+            }
+            if (!j) {
+              st.setDesc("");
+              if (typeof plugin.failBox === "function") plugin.failBox(st.descEl, "", new Error("后台没有返回"), () => redraw());
+              recent.setText("");
+              return;
+            }
+            st.setDesc((j.state === "running" ? "● 开着：" : j.state === "error" ? "✗ 出了问题：" : "○ 没开：") + (j.message || j.state));
+            const t = j.task || {};
+            taskLine.setText("后台服务：计划任务 " + (t.name || "LwaMcp") + (t.registered ? "（" + (t.state || "已注册") + (t.last_run ? "，上次启动 " + fmtTime(t.last_run) : "") + "）" : t.supported === false ? "（不是 Windows：要手动启动）" : "（还没注册）") + " · 设置文件 " + (j.settings_path || ""));
+            for (const p of (j.auth || {}).personal || []) new Setting2(tokBox).setName("　" + (p.label || "访问令牌")).setDesc(scopeLabel(p.scope) + " · 生成于 " + fmtTime(p.created) + (p.last_used ? " · 最近用过 " + fmtTime(p.last_used) : " · 还没用过")).addButton((b) => b.setButtonText("作废").onClick(async () => {
+              const res = await act(["token", "revoke", p.id], "没作废");
+              if (res.ok) new Notice3("已作废「" + (p.label || "访问令牌") + "」");
+              redraw();
+            }));
+            recent.empty();
+            const rows = j.recent || [];
+            if (!rows.length) recent.setText("还没有访问记录。");
+            for (const row of rows.slice(0, 20)) recent.createDiv({ text: accessLine(row) });
+          })();
+        };
+        syncFromDisk().then(draw, draw);
+      }
+      return {
+        REMOTE_DEFAULTS,
+        normalizeRemote,
+        cleanDomain,
+        accessLine,
+        isExternal,
+        vaultRelative,
+        CLIENTS,
+        WEB_STEPS,
+        webGuideText,
+        pickFolder,
+        addFolder,
+        setEnabled,
+        // onload：data.json 里的 remote 段挂到 settings 上（mergeSettings 只认 DEFAULT_SETTINGS 的键，不挂会在下次保存时丢）
+        async attach() {
+          await syncFromDisk();
+        },
+        // 插件任何一次保存前调：remote 段以磁盘为准（除非这一页刚经 saveRemote 改过）
+        async beforeSave() {
+          if (!fresh) await syncFromDisk();
+        },
+        // —— 设置页⑤「CLI 与外接 MCP → 让其他 AI 读收藏」（1027 六组）——
+        // part：'web' = 「网页端」那张卡（远程访问开关 · 你的网址 · 连接地址 · 口令 · ChatGPT / claude.ai 几步 · 已经连上的）；
+        //       'folders' = 开放给 AI 的文件夹（skipXhs：小红书收藏库那一个开关设置页自己常露，这里只画其他的 + 再开放一个）。
+        // toggleHost（'web'）：远程访问的开关画在卡片标题右边（作者：开关在卡片上），状态一句在卡片里；关着时下面只有一句怎么用。
+        // 1027：旧的 'all' 整栏（勾选软件的小片 + 本机 Claude Code / Desktop 一键接上）删了——本机的在「电脑端」那张卡（connect status 认出的应用）。
+        renderConnect(container, redrawAll, tab = null, { part = "web", toggleHost = null, skipXhs = false } = {}) {
+          if (!plugin.settings.remote) plugin.settings.remote = normalizeRemote(null);
+          const box = container.createDiv({ cls: "lb-connect" });
+          const main = box.createDiv({ cls: "lb-connect-main" });
+          const typed = {};
+          const focusOf = (el) => {
+            try {
+              const ae = el.ownerDocument && el.ownerDocument.activeElement;
+              const key = ae && el.contains && el.contains(ae) && ae.getAttribute && ae.getAttribute("data-lb-key");
+              return key ? { key, a: ae.selectionStart, b: ae.selectionEnd } : null;
+            } catch {
+              return null;
+            }
+          };
+          const refocus = (el, keep) => {
+            if (!keep) return;
+            try {
+              const t = el.querySelector && el.querySelector('[data-lb-key="' + keep.key + '"]');
+              if (!t) return;
+              t.focus();
+              if (keep.a != null && t.setSelectionRange) t.setSelectionRange(keep.a, keep.b);
+            } catch {
+            }
+          };
+          let alive = true;
+          const redraw = async () => {
+            if (!alive) return;
+            await syncFromDisk();
+            if (!alive) return;
+            const keep = focusOf(main);
+            main.empty();
+            draw();
+            refocus(main, keep);
+          };
+          let status = null;
+          const help = (row, text) => tab && typeof tab.help === "function" ? tab.help(row, text) : null;
+          const linkBtn = (row, text, onClick, title = "") => row.addButton((b) => {
+            b.setButtonText(text).onClick(onClick);
+            b.buttonEl?.addClass?.("lb-link");
+            if (title) b.buttonEl?.setAttribute?.("aria-label", title);
+          });
+          const fail = (where, what, err, retry) => typeof plugin.failBox === "function" ? plugin.failBox(where, what, err, retry) : where.createEl("p", { cls: "lb-setup-error", text: (what ? what + "：" : "") + "这一块暂时读不到，点重试" });
+          const statusText = () => !status ? !s().enabled ? "○ 没开" : "读取中…" : status.unreadable ? "" : status.state === "running" ? "● 开着：" + (status.message || "在运行") : status.state === "error" ? "✗ 出了问题：" + (status.message || "") : "○ 没开";
+          const onToggle = async (t, v, say) => {
+            t.setDisabled?.(true);
+            say(v ? "正在打开（注册后台服务，十几秒）…" : "正在关…");
+            try {
+              await setEnabled(v);
+            } catch (e) {
+              new Notice3("没保存上，开关已拨回原来的位置：" + e.message, 8e3);
+            }
+            await loadStatus();
+            redraw();
+          };
+          let headToggle = null, quiet = false;
+          if (toggleHost && part === "web") {
+            const holder = toggleHost.createDiv({ cls: "lb-card-toggle" });
+            new Setting2(holder).addToggle((t) => {
+              headToggle = t;
+              t.setValue(!!s().enabled).onChange((v) => {
+                if (!quiet) onToggle(t, v, (x) => {
+                  if (main.lbState) main.lbState.setText(x);
+                });
+              });
+            });
+            holder.querySelector?.(".checkbox-container")?.setAttribute?.("aria-label", "远程访问（网页端）");
+          }
+          const draw = () => {
+            const box2 = main;
+            const r = s();
+            const url = r.domain ? r.domain + "/mcp" : "";
+            if (part === "folders") {
+              drawFolders(box2, r);
+              return;
+            }
+            const web = box2.createDiv({ cls: "lb-connect-web" });
+            if (headToggle) {
+              try {
+                headToggle.setDisabled?.(false);
+                if (headToggle.getValue && headToggle.getValue() !== !!r.enabled) {
+                  quiet = true;
+                  headToggle.setValue(!!r.enabled);
+                }
+              } catch {
+              } finally {
+                quiet = false;
+              }
+              const st = web.createDiv({ cls: "setting-item-description lb-remote-state lb-remote-svc", text: statusText() });
+              main.lbState = st;
+              if (status && status.unreadable) fail(st, "", new Error(status.error || ""), async () => {
+                status = null;
+                redraw();
+                await loadStatus();
+                redraw();
+              });
+              if (status && status.state === "error") st.addClass?.("mod-warning");
+              if (!r.enabled) {
+                web.createDiv({ cls: "setting-item-description", text: "打开右上角的开关并填写网址和口令后，远程连接默认只读。编辑主题与选集、使用模型需分别授权。" });
+                return;
+              }
+            } else {
+              const svc = new Setting2(web).setName("远程访问").setDesc(statusText());
+              svc.settingEl.addClass("lb-remote-svc");
+              help(svc, "网页版 AI 在外网，要经过你自己的网址，连到这台电脑上的一个小服务；关着 Obsidian 也照常能连。");
+              if (status && status.unreadable) fail(svc.descEl, "", new Error(status.error || ""), async () => {
+                status = null;
+                redraw();
+                await loadStatus();
+                redraw();
+              });
+              svc.addToggle((t) => t.setValue(r.enabled).onChange((v) => onToggle(t, v, (x) => svc.setDesc(x))));
+              if (status && status.state === "error") svc.descEl.addClass?.("mod-warning");
+            }
+            const dom = new Setting2(web).setName("你的网址").setDesc(r.domain ? "" : "填 https:// 开头的网址（只到域名，不带路径）。").addText((t) => {
+              t.setPlaceholder("https://lwa.example.com").setValue(typed.domain != null ? typed.domain : r.domain || "");
+              t.inputEl.style.width = "16em";
+              if (t.inputEl.setAttribute) t.inputEl.setAttribute("data-lb-key", "domain");
+              t.inputEl.addEventListener("input", () => {
+                typed.domain = t.inputEl.value;
+              });
+              t.inputEl.addEventListener("change", async () => {
+                const v = cleanDomain(t.inputEl.value);
+                if (v === null) {
+                  new Notice3("网址格式不对：只填 https://主机名，不带端口和路径", 8e3);
+                  return;
+                }
+                try {
+                  await saveRemote((x) => {
+                    x.domain = v;
+                  });
+                } catch (e) {
+                  new Notice3("没保存上，网址没改：" + e.message, 8e3);
+                  delete typed.domain;
+                  t.setValue(r.domain || "");
+                  return;
+                }
+                delete typed.domain;
+                new Notice3(v ? "网址已保存" + (r.enabled ? "，几秒内生效" : "") : "已清空网址：只有这台电脑自己能连");
+                redraw();
+              });
+            });
+            dom.settingEl.addClass("lb-remote-domain");
+            help(dom, "网页版 AI 通过这个网址连回这台电脑；它要指到这台电脑上的远程访问服务（端口在「更多」里）。");
+            if (r.domain) {
+              linkBtn(dom, "测一下外面能不能连上", async () => {
+                dom.setDesc("正在从外面绕一圈：网址 → 你的隧道 → 这台电脑…");
+                let j = null;
+                try {
+                  ({ json: j } = await run(["probe", ...settingsArgs()], { timeoutMs: 3e4, fallback: "测不了" }));
+                } catch (e) {
+                  j = { ok: false, message: e.message };
+                }
+                dom.setDesc((j && j.ok ? "✓ " : "✗ ") + (j && j.message || "没有结果"));
+              }, "从外网访问一次你的网址，看能不能连到这台电脑（只读，不改设置）");
+            }
+            const nd = web.createEl("details", { cls: "lb-remote-nodomain" });
+            nd.open = !r.domain;
+            nd.createEl("summary", { text: "还没有网址？" });
+            const ndb = nd.createDiv({ cls: "setting-item-description" });
+            ndb.createEl("p", { text: "① 已经有自己的域名：用 Cloudflare 免费建一条「隧道」（把外网的网址接到这台电脑上的一根管子），子域名指到 http://127.0.0.1:" + r.port + "，再把 https://子域名 填在上面。" });
+            ndb.createEl("p", { text: "② 没有域名：装 Tailscale，打开它的 Funnel，会给你一个固定的网址 https://<电脑名>.<你的名字>.ts.net，填在上面。" });
+            ndb.createEl("p", { text: "不推荐临时网址（trycloudflare 那种）：每次重启都会换，已经连上的都要重连。" });
+            const doc = new Setting2(ndb).setName("图文教程").setDesc("两条路一步一步怎么做，还有常见报错。");
+            linkBtn(doc, "打开教程", async () => {
+              const p = plugin.repoRoot ? require("path").join(plugin.repoRoot, "docs", "remote-access.md") : null;
+              let err = "no repo";
+              try {
+                err = p ? await require("electron").shell.openPath(p) : "no repo";
+              } catch (e) {
+                err = e.message;
+              }
+              if (err) window.open(DOCS_URL);
+            }, "打开本机的说明文档（打不开就去 GitHub 上看）");
+            const addr = new Setting2(web).setName("连接地址").setDesc(url || "先填上面的网址，这里才有地址可复制。");
+            addr.settingEl.addClass("lb-remote-addr");
+            addr.addButton((b) => b.setButtonText("复制").setDisabled(!url).onClick(() => copy(url, "连接地址")));
+            const auth = status && status.auth || {};
+            const pass = new Setting2(web).setName("口令").setDesc(!status || status.unreadable ? "读取中…" : auth.passphrase_set ? auth.passphrase_copyable ? "网页版第一次连接时，授权页会让你输它。" : "这个口令是旧版设的、取不回来：点「换一个新口令」重设一次，以后就能复制。" : "还没设：点「随机生成一个」最省事（生成就复制好了）。");
+            help(pass, "口令只加密存在这台电脑上；只在网页版第一次授权时用。");
+            pass.addButton((b) => b.setButtonText("复制口令").setDisabled(!(auth.passphrase_set && auth.passphrase_copyable)).onClick(async () => {
+              const j = await act(["passphrase", "--reveal"], "没取回口令");
+              if (j.ok && j.passphrase) await copy(j.passphrase, "口令");
+            }));
+            pass.addButton((b) => b.setButtonText(auth.passphrase_set ? "换一个新口令（旧的作废）" : "随机生成一个").onClick(async () => {
+              const go = async () => {
+                const j = await act(["passphrase", "--generate"], "没生成出来");
+                if (j.ok && j.passphrase) {
+                  await copy(j.passphrase, "新口令（已保存）");
+                  await loadStatus();
+                  redraw();
+                }
+              };
+              if (auth.passphrase_set) await confirmModal("换一个随机口令？", "旧口令马上作废（已经连上的不受影响）。新口令会自动复制到剪贴板。", "生成并复制", go);
+              else await go();
+            }));
+            pass.addButton((b) => b.setButtonText(auth.passphrase_set ? "自己改一个" : "自己设一个").onClick(() => passphraseModal(async () => {
+              await loadStatus();
+              redraw();
+            })));
+            const how = web.createEl("details", { cls: "lb-connect-howto setting-item-description", attr: { "data-section": "web-howto" } });
+            const hs = how.createEl("summary");
+            hs.createSpan({ text: "ChatGPT、claude.ai 怎么连" });
+            const cp = hs.createEl("button", { cls: "lb-link", text: "复制接入说明" });
+            cp.setAttribute("aria-label", "复制连接地址和接入步骤（不含口令）");
+            cp.onclick = (ev) => {
+              ev?.preventDefault?.();
+              ev?.stopPropagation?.();
+              copy(webGuideText(url), "接入说明");
+            };
+            for (const [id, name] of CLIENTS.filter((c) => c[2] === "web")) {
+              const one = how.createDiv({ attr: { "data-client": id } });
+              one.createEl("div", { cls: "setting-item-name", text: name + " 怎么连" });
+              const ol = one.createEl("ol");
+              for (const l of WEB_STEPS[id]) ol.createEl("li", { text: l });
+            }
+            const clients = auth.clients || [];
+            if (clients.length) {
+              web.createDiv({ cls: "setting-item-name lb-remote-sub", text: "已经连上的网页版" });
+              for (const c of clients) new Setting2(web).setName("　" + c.name).setDesc(scopeLabel(c.scope) + " · 连上于 " + fmtTime(c.connected_at) + (c.last_used ? " · 最近用过 " + fmtTime(c.last_used) : "")).addButton((b) => b.setButtonText("断开").onClick(() => confirmModal("断开「" + c.name + "」？", "它马上就连不上了，要重新授权才能再连。", "断开", async () => {
+                const res = await act(["client", "revoke", c.id], "没断开");
+                if (res.ok) new Notice3("已断开「" + c.name + "」");
+                await loadStatus();
+                redraw();
+              })));
+            }
+            for (const w of status && status.warnings || []) web.createDiv({ cls: "setting-item-description lb-remote-warn", text: "⚠ " + w });
+          };
+          const drawFolders = (box2, r) => {
+            if (!skipXhs) {
+              box2.createEl("p", { cls: "setting-item-description", text: "连上的 AI 能搜、能读这些文件夹里的笔记（含子文件夹）；改完几秒内生效。" });
+              xhsToggle(new Setting2(box2).setName(XHS_LABEL).setDesc("可见笔记，加上每篇的机读版、附件全文、批注（推荐开）。"), tab);
+            }
+            for (const f of r.folders.filter((f2) => f2 !== XHS)) {
+              const row = new Setting2(box2).setName(f).setDesc(isExternal(f) ? "这个库外面的文件夹（AI 看到的是 @ext/<文件夹名>/…）" : "这个库里的文件夹");
+              row.settingEl.addClass("lb-connect-folder");
+              row.addExtraButton((b) => b.setIcon("trash").setTooltip("不再开放").onClick(async () => {
+                await saveRemote((x) => {
+                  x.folders = x.folders.filter((y) => y !== f);
+                });
+                new Notice3("已不再开放「" + f + "」");
+                redraw();
+              }));
+            }
+            const pick = new Setting2(box2).setName("再开放一个文件夹").setDesc("库里的点「从库内选…」；库外的点「选本机文件夹…」。");
+            help(pick, "对话框弹不出来时，把文件夹路径粘到右边的框里点「添加」。");
+            pick.settingEl.addClass("lb-connect-pick");
+            let manual = null;
+            pick.addButton((b) => b.setButtonText("从库内选…").onClick(async () => {
+              const rel = await pickVaultFolder();
+              if (rel) await addFolder(rel, redraw);
+            }));
+            pick.addButton((b) => b.setButtonText("选本机文件夹…").onClick(async () => {
+              b.setDisabled(true);
+              try {
+                const p = await pickFolder();
+                if (p) await addFolder(p, redraw);
+                else if (p === null && manual) manual.inputEl.focus();
+              } finally {
+                b.setDisabled(false);
+              }
+            }));
+            pick.addText((t) => {
+              manual = t;
+              t.setPlaceholder("或粘贴路径：D:\\笔记\\读书");
+              if (typed.manual) t.setValue(typed.manual);
+              t.inputEl.style.width = "13em";
+              if (t.inputEl.setAttribute) t.inputEl.setAttribute("data-lb-key", "manual");
+              if (t.inputEl.addEventListener) t.inputEl.addEventListener("input", () => {
+                typed.manual = t.inputEl.value;
+              });
+            });
+            pick.addButton((b) => b.setButtonText("添加").onClick(() => addFolder(manual && manual.inputEl.value, () => {
+              delete typed.manual;
+              redraw();
+            })));
+          };
+          const loadStatus = async () => {
+            try {
+              const { json } = await run(["status", ...settingsArgs()], { timeoutMs: 3e4, fallback: "读不到状态" });
+              status = json || { unreadable: true, error: "后台没有返回" };
+            } catch (e) {
+              status = { unreadable: true, error: e.message };
+            }
+          };
+          syncFromDisk().then(() => {
+            if (!alive) return;
+            draw();
+            if (part === "folders" || headToggle && !s().enabled) return;
+            loadStatus().then(() => redraw());
+          }, () => draw());
+          return () => {
+            alive = false;
+          };
+        },
+        // 小红书收藏库那一个开关（设置页⑤常露「开放收藏库」也用它）：开 / 关只改 remote.folders 里的 @xhs，存失败拨回
+        xhsToggle(row, tab = null) {
+          return xhsToggle(row, tab);
+        },
+        // —— 「连接其他 AI」最下面的「高级」：端口 · 访问令牌 · 撤销全部 · 访问记录（也单独导出给单测）——
+        renderAdvanced(container, tab = null) {
+          renderAdvancedInto(container, tab);
+        }
+      };
+    };
+  }
+});
+
 // obsidian-plugins/link-brain-actions/no-tooltip.js
 var require_no_tooltip = __commonJS({
   "obsidian-plugins/link-brain-actions/no-tooltip.js"(exports2, module2) {
@@ -5032,7 +5067,792 @@ var require_no_tooltip = __commonJS({
 // obsidian-plugins/link-brain-actions/note.css
 var require_note = __commonJS({
   "obsidian-plugins/link-brain-actions/note.css"(exports2, module2) {
-    module2.exports = '/* Link Brain · Xiaohongshu human view\n   只作用于 cssclasses: [link-brain, xhs-note]。\n   render.py 会把这份受管 CSS 同步到 vault/.obsidian/snippets/link-brain.css。\n   Reading View + Live Preview 共用同一套视觉。\n*/\n\n/* lb-tokens:begin — LWA 样式集（1027）。唯一源：link_brain/assets/lb-tokens.css；改这里，再跑 python tools/sync_tokens.py\n   拷进 lb-page-lib.js 的 LB_SHARED_CSS（页面，手机上也有）、插件 styles.css（设置页）、link-brain.css / note.css（笔记页）。\n   tests/test_tokens_1027.py 锁住四份逐字相同。规则：新界面只用这里的名字（CONVENTIONS「样式集」），不再手写字体栈 / 字号 / 灰。\n   黑白为主：颜色全映射到 Obsidian 主题变量，深浅色都跟着走；橙 / 红只给状态。\n   用户能改的五个（目录「Aa 样式」，存插件设置 catalogLayout.theme）：标题字体 / 正文字体 / 数字字体 / 字号倍数 / 卡片间距，\n   由 LB.applyTheme / plugin.applyTheme 写成页面根上的行内变量，只在 body 上给默认值。 */\nbody{--lb-warn:var(--text-warning,var(--color-orange));--lb-warn-bg:var(--background-secondary);--lb-warn-border:var(--background-modifier-border);--lb-danger:var(--text-error);--lb-danger-bg:var(--background-secondary);--lb-ok:var(--text-success,var(--color-green));--lb-star:var(--color-yellow,#d9a21b);}\n@supports (color: color-mix(in srgb, red, blue)){body{--lb-warn-bg:color-mix(in srgb,var(--lb-warn) 14%,var(--background-primary));--lb-warn-border:color-mix(in srgb,var(--lb-warn) 35%,var(--background-modifier-border));--lb-danger-bg:color-mix(in srgb,var(--text-error) 12%,var(--background-primary));}}\nbody{--lb-font-title-base:"LB Cinzel","Cinzel","Trajan Pro","Times New Roman",serif;--lb-font-serif:"Noto Serif SC","Source Han Serif SC","Source Han Serif CN","Songti SC","STSong","SimSun",serif;--lb-font-num-base:"LB Cormorant","Cormorant Garamond",Georgia,"Noto Serif SC","Songti SC","SimSun",serif;--lb-font-body-base:"Noto Sans SC","Segoe UI","Microsoft YaHei UI",sans-serif;--lb-font-title:var(--lb-font-title-base);--lb-font-num:var(--lb-font-num-base);--lb-font-body:var(--lb-font-body-base);--lb-scale:1;--lb-gap:24px;--lb-space-1:4px;--lb-space-2:8px;--lb-space-3:12px;--lb-space-4:16px;--lb-space-5:24px;--lb-space-6:32px;--lb-radius:8px;--lb-radius-pill:999px;--lb-ctl-h:34px;--lb-num-feat:lining-nums tabular-nums;}\nbody,.lb-page-host,.lb-scope{--lb-ink:var(--text-normal);--lb-muted:var(--text-muted);--lb-faint:var(--text-faint);--lb-line:var(--background-modifier-border);--lb-surface:var(--background-primary);--lb-soft:var(--background-secondary);--lb-accent:var(--text-normal);--lb-fs-display:calc(clamp(30px,6.5cqi,96px) * var(--lb-scale,1));--lb-fs-h1:calc(18px * var(--lb-scale,1));--lb-fs-h2:calc(16px * var(--lb-scale,1));--lb-fs-body:calc(13.5px * var(--lb-scale,1));--lb-fs-small:calc(12px * var(--lb-scale,1));--lb-fs-micro:calc(11px * var(--lb-scale,1));--lb-fs-num-lg:calc(34px * var(--lb-scale,1));--lb-fs-num:calc(15px * var(--lb-scale,1));}\n.lb-btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--lb-space-2);height:var(--lb-ctl-h);padding:0 var(--lb-space-4);border:1px solid var(--lb-line);border-radius:var(--lb-radius);background:var(--lb-surface);color:var(--lb-ink);box-shadow:none;font:500 var(--lb-fs-body)/1 var(--lb-font-body);white-space:nowrap;cursor:pointer;transition:background-color .15s,color .15s,border-color .15s;}\n.lb-btn:hover{border-color:var(--lb-ink);}\n.lb-btn:disabled,.lb-btn[aria-disabled="true"]{opacity:.45;cursor:default;}\n.lb-btn.is-primary{background:var(--lb-accent);border-color:var(--lb-accent);color:var(--lb-surface);}\n.lb-btn-pill{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:var(--lb-ctl-h);padding:0 14px;border:1px solid var(--lb-ink);border-radius:var(--lb-radius-pill);background:var(--lb-surface);color:var(--lb-ink);box-shadow:none;font:500 var(--lb-fs-body)/1 var(--lb-font-body);white-space:nowrap;cursor:pointer;transition:background-color .2s,color .2s;}\n.lb-btn-pill:hover,.lb-btn-pill.is-on{background:var(--lb-ink);color:var(--lb-surface);}\n.lb-input{height:var(--lb-ctl-h);box-sizing:border-box;padding:0 var(--lb-space-3);border:1px solid var(--lb-line);border-radius:var(--lb-radius);background:var(--lb-surface);color:var(--lb-ink);box-shadow:none;font:var(--lb-fs-body)/1.4 var(--lb-font-body);}\n.lb-input:focus{outline:none;border-color:var(--lb-ink);box-shadow:none;}\n.lb-input::placeholder{color:var(--lb-faint);}\n.lb-label{font:500 var(--lb-fs-small)/1.4 var(--lb-font-body);color:var(--lb-muted);}\n.lb-num:not(input){font-family:var(--lb-font-num);font-style:italic;font-variant-numeric:var(--lb-num-feat);}\n.lb-kicker{font:700 var(--lb-fs-micro)/1 var(--lb-font-title);letter-spacing:.26em;text-transform:uppercase;color:var(--lb-muted);}\n/* lb-tokens:end */\n\n.xhs-note {\n  --lbn-gap: clamp(16px, 2vw, 28px);\n  --lbn-radius: 16px;\n  --lb-body-size: clamp(15px, 1.15vw, 17px);\n  --lb-comment-size: clamp(14px, 1vw, 15.5px);\n  --lbn-line: color-mix(in srgb, var(--text-normal) 12%, transparent);\n  --lb-reply-line: color-mix(in srgb, var(--text-muted) 24%, transparent);\n  --lbn-surface: color-mix(in srgb, var(--background-secondary) 88%, transparent);\n  --file-line-width: 1380px;\n}\n\n/* 容器必须建在父节点上；sizer 自己当容器时会出现断点半生效。 */\n.markdown-preview-view.xhs-note,\n.markdown-source-view.xhs-note {\n  container-type: inline-size;\n  container-name: link-brain-note;\n}\n\n.markdown-preview-view.xhs-note .markdown-preview-sizer,\n.markdown-source-view.xhs-note .cm-contentContainer {\n  width: min(100%, 1380px);\n  max-width: min(100%, 1380px) !important;\n  box-sizing: border-box;\n}\n\n.markdown-preview-view.xhs-note .markdown-preview-sizer {\n  padding-left: clamp(10px, 2vw, 28px);\n  padding-right: clamp(10px, 2vw, 28px);\n}\n\n.xhs-note .metadata-container {\n  display: none !important;\n}\n\n.markdown-source-view.xhs-note .cm-line:has(.cm-comment) {\n  display: none !important;\n}\n\n.xhs-note .inline-title {\n  font-size: clamp(1.42rem, 2.4vw, 2.1rem);\n  line-height: 1.22;\n  margin-bottom: 0.55em;\n  letter-spacing: -0.015em;\n}\n\n.xhs-note .callout[data-callout="link-brain-comment"],\n.xhs-note .callout[data-callout="quote"] {\n  margin: 0 0 clamp(14px, 2vw, 22px);\n  padding: 10px 13px;\n  border: 0;\n  border-left: 3px solid var(--interactive-accent);\n  border-radius: 10px;\n  background: var(--lbn-surface);\n  box-shadow: none;\n}\n\n.xhs-note .callout[data-callout="link-brain-comment"] .callout-title,\n.xhs-note .callout[data-callout="quote"] .callout-title {\n  display: none;\n}\n\n.xhs-note .callout[data-callout="link-brain-comment"] .callout-content,\n.xhs-note .callout[data-callout="quote"] .callout-content {\n  padding: 0;\n  font-size: clamp(13.5px, 1.1vw, 15px);\n  line-height: 1.55;\n}\n\n.xhs-note .callout[data-callout="link-brain-comment"] p,\n.xhs-note .callout[data-callout="quote"] p {\n  margin: 0.25em 0;\n}\n\n/*\n  真·左右两栏（Owner 2026-09-15）：grid 两列——左栏 `.lb-side`（图片+作者）sticky 固定，\n  右栏 `.lb-main`（正文+评论）随页滚动。正文改成 HTML（`_body_html`），整块 `.lb-note`\n  是一个连续 HTML 块、内部无空行，Obsidian 不会把它闭合，两个容器才立得住。\n  48.5% 是此前等宽两栏的比例；图片 width/max-height/object-fit 不动、头像不动（Owner：其他比例不变）。\n*/\n.xhs-note .lb-note {\n  display: grid;\n  grid-template-columns: 48.5% 1fr;\n  column-gap: var(--lbn-gap);\n  align-items: start;\n  width: 100%;\n  min-width: 0;\n}\n\n.xhs-note .lb-note.lb-no-media {\n  display: block;\n  max-width: 780px;\n  margin-inline: auto;\n}\n\n.xhs-note .lb-side {\n  position: sticky;\n  top: 8px;\n  align-self: start;\n  min-width: 0;\n}\n\n.xhs-note .lb-main {\n  min-width: 0;\n  height: min(78vh, 860px);\n  display: flex;\n  flex-direction: column;\n  overflow: hidden;\n}\n\n.xhs-note .inline-title { display: none; }\n.xhs-note .lb-scroll { overflow-y: auto; min-height: 0; padding-right: 12px; scrollbar-width: thin; }\n.xhs-note .lb-no-media .lb-main { height: auto; }\n.xhs-note .lb-author-row { flex-shrink: 0; }\n.xhs-note .lb-note-title { font-size: 1.2em; line-height: 1.5; margin: 0 0 14px; }\n/* 1031 B 站多 P：标题下面「分 P　P1 P2 …」，当前这 P 实心 */\n.xhs-note .lb-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -6px 0 14px; font-size: 13px; }\n.xhs-note .lb-parts-label { color: var(--text-muted); margin-right: 2px; }\n.xhs-note .lb-part { padding: 1px 10px; border-radius: 999px; border: 1px solid var(--background-modifier-border); color: var(--text-normal); text-decoration: none; cursor: pointer; font-variant-numeric: tabular-nums; }\n.xhs-note .lb-part:hover { border-color: var(--interactive-accent); color: var(--text-accent); }\n.xhs-note .lb-part.is-current { background: var(--interactive-accent); border-color: var(--interactive-accent); color: var(--text-on-accent); cursor: default; }\n/* 1031 她：B 站笔记——标题就是原文链接；视频左栏默认放大到 60%，右下角拖着改宽（note-tools.js 存本机）；视频外面不要灰底 */\n.xhs-note .lb-title-link { color: inherit; text-decoration: none; }\n.xhs-note .lb-title-link:hover { color: var(--text-accent); }\n.xhs-note .lb-note[data-lb-item^="bili-"] { grid-template-columns: var(--lb-side-w, 60%) 1fr; }\n.xhs-note .lb-note[data-lb-item^="bili-"] .lb-media { position: relative; }\n.xhs-note .lb-note[data-lb-item^="bili-"] .lb-carousel { background: transparent; }\n.xhs-note .lb-note[data-lb-item^="bili-"] .lb-slide video { display: block; background: #000; border-radius: var(--lbn-radius); }\n.xhs-note .lb-side-resize { position: absolute; right: -6px; bottom: -6px; width: 18px; height: 18px; cursor: nwse-resize; z-index: 7; opacity: .35; transition: opacity .15s; touch-action: none; }\n.xhs-note .lb-side-resize::before { content: ""; position: absolute; right: 5px; bottom: 5px; width: 8px; height: 8px; border-right: 2px solid var(--text-muted); border-bottom: 2px solid var(--text-muted); }\n.xhs-note .lb-media:hover .lb-side-resize, .xhs-note .lb-side-resize.is-dragging { opacity: 1; }\n.lb-inbox .metadata-container,.lb-catalog .metadata-container { display: none!important; }\n.lb-catalog .inline-title { display: none!important; }\n\n.xhs-note .lb-media {\n  width: 100%;               /* 图片占满左栏（Owner 2026-09-07：图左评论右） */\n  margin: 2px 0 12px;\n  min-width: 0;\n}\n\n/* 只有手机大小才收成单栏；此时左栏不再 sticky。桌面 / 普通窄 pane 继续左固定右滚动。 */\n@container link-brain-note (max-width: 600px) {\n  .xhs-note .lb-note {\n    display: block;\n  }\n  .xhs-note .lb-side {\n    position: static;\n    margin-bottom: 14px;\n  }\n  .xhs-note .lb-main { height: auto; overflow: visible; }\n  .xhs-note .lb-scroll { overflow: visible; }\n  .xhs-note .lb-media {\n    width: 100%;\n    margin: 0 0 14px;\n  }\n}\n\n.xhs-note .lb-carousel {\n  position: relative;\n  display: flex !important;\n  width: 100%;\n  min-width: 0;\n  overflow-x: auto !important;\n  overflow-y: hidden;\n  overscroll-behavior-inline: contain;\n  scroll-snap-type: x mandatory;\n  scroll-behavior: smooth;\n  border-radius: var(--lbn-radius);\n  background: var(--background-secondary);\n  scrollbar-width: thin;\n  scrollbar-color: color-mix(in srgb, var(--text-muted) 28%, transparent) transparent;\n}\n\n.xhs-note .lb-slide {\n  position: relative;\n  flex: 0 0 100% !important;\n  width: 100%;\n  min-width: 100% !important;\n  margin: 0 !important;\n  scroll-snap-align: start;\n  scroll-snap-stop: always;\n  display: grid;\n  place-items: center;\n  overflow: hidden;\n}\n\n.xhs-note .lb-slide img {\n  display: block;\n  width: 100%;\n  height: auto;\n  max-height: min(78vh, 860px);\n  object-fit: contain;\n  object-position: center;\n  border-radius: var(--lbn-radius);\n  margin: 0;\n}\n\n.xhs-note .lb-counter {\n  position: absolute;\n  top: 12px;\n  right: 12px;\n  z-index: 4;\n  padding: 4px 8px;\n  border-radius: 999px;\n  font-size: 12px;\n  line-height: 1;\n  color: white;\n  background: rgb(0 0 0 / 0.56);\n  backdrop-filter: blur(5px);\n}\n\n.xhs-note .lb-video-badge {\n  position: absolute;\n  left: 12px;\n  bottom: 12px;\n  z-index: 4;\n  padding: 6px 10px;\n  border-radius: 999px;\n  font-size: 12px;\n  font-weight: 650;\n  color: white;\n  background: rgb(0 0 0 / 0.68);\n  pointer-events: none;\n}\n\n.xhs-note .lb-detail {\n  font-size: var(--lb-body-size);\n  line-height: 1.72;\n  overflow-wrap: anywhere;\n}\n\n.xhs-note .lb-author-row {\n  display: flex;\n  align-items: center;\n  gap: 9px;\n  margin: 2px 0 14px;\n}\n\n/* 恢复 9/4 晚上稳定版：30px、无外框，不再用 9/5 凌晨的 28px + border。 */\n.xhs-note .lb-author-dot {\n  width: 30px;\n  height: 30px;\n  flex: 0 0 30px;\n  border-radius: 50%;\n  background: color-mix(in srgb, var(--interactive-accent) 24%, var(--background-secondary));\n}\n\n.xhs-note .lb-author-copy {\n  min-width: 0;\n  line-height: 1.3;\n}\n\n.xhs-note .lb-author-name {\n  font-weight: 700;\n  color: var(--text-normal);\n}\n\n.xhs-note .lb-post-meta {\n  margin-top: 2px;\n  font-size: 0.78em;\n  color: var(--lb-muted);\n}\n\n/* 正文现在是 HTML `<p>`（在 .lb-body 里）；字号/行高保持原样。 */\n.xhs-note .lb-body p {\n  font-size: var(--lb-body-size);\n  line-height: 1.72;\n  color: var(--text-normal);\n  margin: 0 0 0.82em;\n  overflow-wrap: anywhere;\n}\n\n.xhs-note .lb-body p:last-child {\n  margin-bottom: 0;\n}\n\n.xhs-note mark {\n  border-radius: 3px;\n  padding: 0 2px;\n}\n/* 1015 作者：划重点默认黄色，可换绿 / 蓝 / 粉 / 紫；点一下已划的出小条（换色 / 取消） */\n.xhs-note mark { background: rgba(255, 214, 10, .42); color: inherit; }\n.theme-dark .xhs-note mark { background: rgba(255, 214, 10, .32); }\n.xhs-note mark.lb-hl-green { background: rgba(80, 200, 120, .34); }\n.xhs-note mark.lb-hl-blue { background: rgba(80, 160, 255, .32); }\n.xhs-note mark.lb-hl-pink { background: rgba(255, 120, 170, .32); }\n.xhs-note mark.lb-hl-purple { background: rgba(170, 120, 255, .32); }\nbody.lb-actions-on .xhs-note .lb-scroll mark { cursor: pointer; }\n.xhs-note mark.lb-mark-pending { opacity: .65; }\n.lb-hl-pop { position: fixed; z-index: var(--layer-menu, 65); display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 999px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); box-shadow: 0 4px 16px rgba(0, 0, 0, .16); }\n.lb-hl-pop button { box-shadow: none !important; cursor: pointer; }\n.lb-hl-pop .lb-hl-dot { width: 18px; height: 18px; padding: 0 !important; border-radius: 50% !important; border: 2px solid transparent !important; }\n.lb-hl-pop .lb-hl-dot.is-on { border-color: var(--text-normal) !important; }\n.lb-hl-pop .lb-hl-dot-yellow { background: rgb(255, 214, 10) !important; }\n.lb-hl-pop .lb-hl-dot-green { background: rgb(80, 200, 120) !important; }\n.lb-hl-pop .lb-hl-dot-blue { background: rgb(80, 160, 255) !important; }\n.lb-hl-pop .lb-hl-dot-pink { background: rgb(255, 120, 170) !important; }\n.lb-hl-pop .lb-hl-dot-purple { background: rgb(170, 120, 255) !important; }\n.lb-hl-pop .lb-hl-off { height: auto !important; padding: 1px 6px !important; border: 0 !important; background: transparent !important; color: var(--text-muted); font-size: 12px; }\n.lb-hl-pop .lb-hl-off:hover { color: var(--text-normal); }\n/* 1015 作者：正文下面「视频文字稿 / 视频画面文字」折叠标题改小字、浅色 */\n.xhs-note details.lb-transcript > summary { font-size: 12px; color: var(--text-faint); font-weight: 400; cursor: pointer; }\n.xhs-note details.lb-transcript > summary:hover { color: var(--text-muted); }\n\n\n/* 顶部原文/机读版/附件：保留 9/5 已确认的分隔符间距。 */\n.xhs-note .callout[data-callout="link-brain-file"] {\n  margin: 2px 0 14px;\n  padding: 0;\n  border: 0;\n  border-radius: 0;\n  background: transparent;\n  box-shadow: none;\n  mix-blend-mode: normal;\n  font-size: 0.86em;\n  color: var(--text-muted);\n}\n\n.xhs-note .callout[data-callout="link-brain-file"] .callout-title {\n  display: none;\n}\n\n.xhs-note .callout[data-callout="link-brain-file"] .callout-content {\n  padding: 0;\n}\n\n.xhs-note .callout[data-callout="link-brain-file"] p {\n  margin: 0;\n  word-spacing: 0.32em;\n  line-height: 1.75;\n}\n\n.xhs-note .callout[data-callout="link-brain-file"] p + p {\n  margin-top: 6px;\n}\n\n.xhs-note .callout[data-callout="link-brain-file"] a,\n.xhs-note .callout[data-callout="link-brain-file"] a.internal-link {\n  color: var(--text-muted);\n  text-decoration: none;\n}\n\n.xhs-note .callout[data-callout="link-brain-file"] a:hover,\n.xhs-note .callout[data-callout="link-brain-file"] a.internal-link:hover {\n  color: var(--interactive-accent);\n  text-decoration: underline;\n}\n\n/* 顶部 原文·机读版 入口：无框，链接用主题的链接色（不再发灰）。Owner 2026-09-17。 */\n.xhs-note .callout[data-callout="lb-topbar"] {\n  margin: 2px 0 16px;\n  padding: 0;\n  border: 0;\n  border-radius: 0;\n  background: transparent;\n  box-shadow: none;\n  mix-blend-mode: normal;\n  font-size: 0.86em;\n}\n.xhs-note .callout[data-callout="lb-topbar"] .callout-title { display: none; }\n.xhs-note .callout[data-callout="lb-topbar"] .callout-content { padding: 0; }\n.xhs-note .callout[data-callout="lb-topbar"] p {\n  margin: 0;\n  word-spacing: 0.28em;\n  line-height: 1.7;\n}\n/* Owner 要发灰，跟下面的附件文件链接一样。 */\n.xhs-note .callout[data-callout="lb-topbar"] a,\n.xhs-note .callout[data-callout="lb-topbar"] a.internal-link {\n  color: var(--text-muted);\n  text-decoration: none;\n}\n.xhs-note .callout[data-callout="lb-topbar"] a:hover,\n.xhs-note .callout[data-callout="lb-topbar"] a.internal-link:hover {\n  color: var(--interactive-accent);\n  text-decoration: underline;\n}\n\n.xhs-note .lb-tags {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 10px;\n  margin: 10px 0 6px;\n}\n\n.xhs-note .lb-tag {\n  display: inline;\n  padding: 0;\n  border-radius: 0;\n  font-size: 0.92em;\n  line-height: 1.65;\n  color: var(--link-color);\n  background: transparent;\n}\n\n.xhs-note .lb-engagement {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 14px;\n  margin: 9px 0 0;\n  padding-bottom: 12px;\n  border-bottom: 1px solid var(--lbn-line);\n  font-size: 0.78em;\n  color: var(--lb-muted);\n}\n\n.xhs-note .lb-comments {\n  margin-top: 14px;\n}\n\n.xhs-note .lb-comment {\n  margin: 0 0 17px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  font-size: var(--lb-comment-size);\n  line-height: 1.62;\n}\n\n.xhs-note .lb-comment-author {\n  margin-bottom: 2px;\n  font-family: var(--lb-font-body);\n  font-size: 0.86em;\n  font-weight: 600;\n  color: var(--text-muted);\n}\n\n.xhs-note .lb-comment-text {\n  font-family: "Kaiti SC", STKaiti, KaiTi, "楷体", serif;\n  font-size: 1.04em;\n  color: var(--text-normal);\n  overflow-wrap: anywhere;\n}\n\n.xhs-note .lb-reply-target {\n  color: var(--text-muted);\n}\n\n.xhs-note .lb-comment-actions {\n  margin-top: 2px;\n  font-family: var(--lb-font-body);\n  font-size: 0.72em;\n  color: var(--text-faint);\n}\n\n.xhs-note .lb-replies {\n  position: relative;\n  margin-top: 8px;\n  margin-left: clamp(8px, 1.25vw, 15px);\n  padding-left: clamp(11px, 1.45vw, 17px);\n  border-left: 1px solid var(--lb-reply-line);\n}\n\n.xhs-note .lb-reply {\n  margin-bottom: 10px;\n  font-size: 0.97em;\n}\n\n.xhs-note .lb-comments-note {\n  margin: 0 0 10px;\n  padding: 6px 10px;\n  border-radius: 6px;\n  background: var(--background-secondary);\n  font-size: 0.8em;\n  color: var(--text-muted);\n}\n\n.xhs-note .lb-more-replies {\n  margin-top: 1px;\n  font-family: var(--lb-font-body);\n  font-size: 0.76em;\n  color: var(--text-muted);\n}\n\n.xhs-note .lb-comment-media {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  margin-top: 7px;\n}\n\n.xhs-note .lb-comment-image {\n  width: auto;\n  max-width: min(180px, 48%);\n  max-height: 180px;\n  border-radius: 9px;\n  object-fit: contain;\n  margin: 0;\n}\n/* 0928 Owner：表情包小一点，截图/表格/流程图大一点，多张并排 */\n.xhs-note .lb-comment-image.lb-ci-sticker { max-width: 96px; max-height: 96px; }\n.xhs-note .lb-comment-image.lb-ci-photo { max-width: min(260px, 70%); max-height: 260px; }\n.xhs-note .lb-comment-image.lb-ci-doc { max-width: 100%; max-height: 520px; }\n.xhs-note .lb-comment-media.lb-ci-n2,\n.xhs-note .lb-comment-media.lb-ci-n3 { display: grid; gap: 6px; align-items: start; }\n.xhs-note .lb-comment-media.lb-ci-n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n.xhs-note .lb-comment-media.lb-ci-n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n.xhs-note .lb-ci-n2 .lb-comment-image.lb-ci-doc,\n.xhs-note .lb-ci-n3 .lb-comment-image.lb-ci-doc,\n.xhs-note .lb-ci-n2 .lb-comment-image.lb-ci-photo,\n.xhs-note .lb-ci-n3 .lb-comment-image.lb-ci-photo { width: 100%; max-width: 100%; max-height: 360px; object-fit: cover; object-position: top; }\n/* 机读版里的 Mermaid 流程图：缩放到一屏宽，不横向拖（0928 Owner：别像清明上河图） */\n.markdown-rendered .mermaid svg { max-width: 100% !important; height: auto; }\n.markdown-rendered .mermaid { overflow: visible; text-align: center; }\n\n.xhs-note .lb-empty {\n  color: var(--lb-muted);\n  font-size: 0.9em;\n}\n\n/* 600–800px 仍保持两栏；这里只保留原来的图片高度/文字响应规则，不再改 lb-media 宽度。 */\n@container link-brain-note (max-width: 800px) {\n  .xhs-note .lb-slide img {\n    max-height: 70vh;\n  }\n\n  .xhs-note .lb-detail {\n    font-size: clamp(15px, 3.6cqi, 16px);\n    line-height: 1.68;\n  }\n\n  .xhs-note .lb-replies {\n    margin-left: 6px;\n    padding-left: 10px;\n  }\n\n  .xhs-note .lb-comment {\n    font-size: clamp(13.8px, 3.4cqi, 15px);\n  }\n}\n\n@container link-brain-note (max-width: 480px) {\n  .xhs-note .inline-title {\n    font-size: clamp(1.32rem, 6.4cqi, 1.68rem);\n  }\n\n  .xhs-note .lb-counter,\n  .xhs-note .lb-video-badge {\n    font-size: 11px;\n  }\n\n  .xhs-note .lb-author-dot {\n    width: 27px;\n    height: 27px;\n    flex-basis: 27px;\n  }\n\n  .xhs-note .lb-replies {\n    margin-left: 3px;\n    padding-left: 8px;\n  }\n}\n\n/* Search reader: images, author text and comments form one vertical document. */\n.lb-source-reader .lb-note{display:block!important;}\n.lb-source-reader .lb-side{position:static!important;}\n.lb-source-reader .lb-main{height:auto!important;overflow:visible!important;}\n.lb-source-reader .lb-scroll{overflow:visible!important;}\n.lb-source-reader .lb-slide img,.lb-source-reader .lb-slide video{max-height:48vh!important;}\n\n/* Controls sit outside the media rather than over the picture/video. */\n.lb-visually-hidden{position:absolute!important;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}\n.xhs-note .lb-media{position:relative;}\n.xhs-note .lb-carousel:has(video)::scroll-button(left),.xhs-note .lb-carousel:has(video)::scroll-button(right){content:none!important;display:none!important;}\n@supports selector(.lb-carousel::scroll-button(left)){\n .xhs-note .lb-carousel:not(:has(video))::scroll-button(left),.xhs-note .lb-carousel:not(:has(video))::scroll-button(right){position:absolute;top:50%;transform:translateY(-50%);z-index:5;width:34px;height:34px;border:0;border-radius:50%;color:white;background:rgb(0 0 0 / .45);font-size:28px;line-height:1;opacity:0;cursor:pointer;}\n .xhs-note .lb-carousel:not(:has(video)):has(.lb-slide:nth-child(2))::scroll-button(left){content:\'‹\';left:8px;right:auto;}\n .xhs-note .lb-carousel:not(:has(video)):has(.lb-slide:nth-child(2))::scroll-button(right){content:\'›\';right:8px;left:auto;}\n .xhs-note .lb-carousel:hover::scroll-button(left),.xhs-note .lb-carousel:hover::scroll-button(right){opacity:1;}\n}\n.xhs-note .lb-counter{right:48px;}\n.xhs-note .lb-carousel:has(video) .lb-slide:not(:has(video)){display:none!important;}\n.xhs-note .lb-carousel:has(video){overflow:hidden!important;}\n.xhs-note .lb-media-pin{position:absolute;right:8px;top:8px;z-index:6;border:0;box-shadow:0 1px 4px #0002;background:var(--background-primary);color:var(--text-muted);border-radius:50%;width:30px;height:30px;padding:6px;cursor:pointer;}\n.xhs-note .lb-media-pin svg{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;}\n.xhs-note .lb-media-pin[aria-pressed=true]{color:var(--text-normal);}.xhs-note .lb-media-pin[aria-pressed=true] svg{fill:currentColor;}\n.xhs-note .lb-media:has(.lb-media-tools) .lb-counter{display:none;}\n.xhs-note .lb-media-tools{display:flex;align-items:center;justify-content:center;gap:16px;margin-top:8px;}\n.xhs-note .lb-media-tools button{background:transparent;box-shadow:none;border:0;color:var(--text-muted);font:inherit;font-size:13px;padding:4px 10px;height:30px;cursor:pointer;}\n.xhs-note .lb-media-tools button:first-child,.xhs-note .lb-media-tools button:last-child{font-size:18px;}\n.xhs-note .lb-media-tools .lb-video-speed{font-size:13px!important;touch-action:none;cursor:ew-resize;user-select:none;}\n.xhs-note .lb-thumbnails{display:grid;grid-template-columns:repeat(auto-fill,minmax(56px,1fr));gap:7px;max-height:240px;overflow:auto;margin-top:10px;padding:4px;}\n.xhs-note .lb-thumbnails[hidden]{display:none!important;}\n.xhs-note .lb-thumbnails button{display:flex;flex-direction:column;align-items:center;gap:3px;height:auto;padding:3px;border:1px solid transparent;background:var(--background-secondary);box-shadow:none;font-size:11px;color:var(--text-muted);}\n.xhs-note .lb-thumbnails button.is-current{border-color:var(--text-muted);}\n.xhs-note .lb-thumbnails img{height:62px;width:100%;object-fit:cover;margin:0;border-radius:3px;}\n.xhs-note .lb-note.lb-media-free .lb-side{position:static!important;}\n.xhs-note .lb-note.lb-media-free .lb-main{height:auto!important;overflow:visible!important;}\n.xhs-note .lb-note.lb-media-free .lb-scroll{overflow:visible!important;}\n.lb-source-reader .lb-note.lb-media-locked{display:flex!important;flex-direction:column;height:var(--lb-reader-height,calc(100vh - 150px));}\n.lb-source-reader .lb-media-locked .lb-side{flex:none;width:100%;}\n.lb-source-reader .lb-media-locked .lb-slide img,.lb-source-reader .lb-media-locked .lb-slide video{max-height:min(36vh,calc(var(--lb-reader-height,100vh) * .42))!important;}\n.lb-source-reader .lb-media-locked .lb-main{flex:1;min-height:100px;width:100%;height:auto!important;overflow:hidden!important;}\n.lb-source-reader .lb-media-locked .lb-scroll{overflow:auto!important;}\n@container link-brain-note (max-width:600px){\n .xhs-note .lb-note.lb-media-locked{display:flex;flex-direction:column;height:var(--lb-reader-height,calc(100vh - 150px));}\n .xhs-note .lb-media-locked .lb-side{flex:none;width:100%;}\n .xhs-note .lb-media-locked .lb-slide img,.xhs-note .lb-media-locked .lb-slide video{max-height:min(36vh,calc(var(--lb-reader-height,100vh) * .42))!important;}\n .xhs-note .lb-media-locked .lb-main{flex:1;min-height:100px;width:100%;overflow:hidden;}\n .xhs-note .lb-media-locked .lb-scroll{overflow:auto;}\n}\n\n/* Evidence stays in the existing reader; no extra window. */\n.lb-evidence-bar{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;background:var(--background-primary);border-bottom:1px solid var(--background-modifier-border);font-size:12px;}\n.lb-evidence-bar details{max-width:100%;}.lb-evidence-bar blockquote{max-height:180px;overflow:auto;white-space:pre-wrap;}\n/* 1026 作者：不要紫色框——淡黄底，像荧光笔 */\n.lb-evidence-hit{outline:none!important;background:rgba(255,214,102,.38)!important;border-radius:3px;}\n/* 1022 落到图 / 视频上：描圈会被轮播裁掉，改外发光脉冲 */\n.lb-media-hit{outline:none!important;box-shadow:0 0 0 3px rgba(255,190,70,.75)!important;border-radius:6px;}\n@keyframes lbmediahit{0%,100%{box-shadow:0 0 0 4px var(--interactive-accent),0 0 18px 4px var(--interactive-accent)}50%{box-shadow:0 0 0 1px var(--interactive-accent),0 0 4px 1px var(--interactive-accent)}}\n\n/* Hide only this library\'s internal data from the everyday file tree. */\n.nav-folder:has(> .nav-folder-title[data-path="_archive"]),\n.nav-folder:has(> .nav-folder-title[data-path="_trash"]),\n.nav-folder:has(> .nav-folder-title[data-path="_attachments"]),\n.nav-folder:has(> .nav-folder-title[data-path$="/_archive"]),\n.nav-folder:has(> .nav-folder-title[data-path$="/_trash"]),\n.nav-folder:has(> .nav-folder-title[data-path$="/_attachments"]){display:none;}\n\n/* Lock the reading viewport as well as the inner article. */\n.lb-pane-locked{overflow:hidden!important;overscroll-behavior:none;}\n.xhs-note .lb-note.lb-media-locked{height:var(--lb-reader-height,78vh);overflow:hidden;}\n.xhs-note .lb-media-locked .lb-main{height:100%!important;min-height:0!important;overflow:hidden!important;}\n.xhs-note .lb-media-locked .lb-scroll{flex:1;min-height:0;overflow:auto!important;overscroll-behavior:contain;}\n.xhs-note .lb-media-locked .lb-slide img,.xhs-note .lb-media-locked .lb-slide video{max-height:calc(var(--lb-reader-height,78vh) - 50px);}\n/* 0929 Owner：钉住时左栏图片下的批注输入框也要够得着——左栏自己能滚 */\n.xhs-note .lb-media-locked .lb-side{max-height:var(--lb-reader-height,78vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;}\n\n/* 语音评论（0926）：标签 + 站点自带转写 + 播放器，素净 */\n.xhs-note .lb-comment-audio { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }\n.xhs-note .lb-comment-audio-label { font-size: 12px; color: var(--text-muted); }\n.xhs-note .lb-comment-asr { font-size: 13px; color: var(--text-normal); line-height: 1.55; }\n.xhs-note .lb-comment-audio audio { height: 32px; max-width: 280px; }\n\n/* 0926 Owner：固定按钮平时隐藏，鼠标移到图片/视频上才出现 */\n.xhs-note .lb-media-pin{opacity:0;transition:opacity .15s;}\n.xhs-note .lb-media:hover .lb-media-pin,.xhs-note .lb-media-pin:focus-visible{opacity:1;}\n/* 0926 Owner：图片滑动条不显示横向滚动条（用左右箭头/滚轮/←→翻页） */\n.xhs-note .lb-carousel{scrollbar-width:none;}\n.xhs-note .lb-carousel::-webkit-scrollbar{display:none;}\n\n/* 10-04 Owner：正文不要上下拖动的滚动条——右栏正文 / 评论（.lb-scroll）、钉住时左栏图片区（.lb-side）、整页阅读区都只藏滚动条外观，\n   滚轮 / 触摸 / 键盘照样能滚；不改任何尺寸和布局（两栏 grid、sticky、批注框位置都不动） */\n.markdown-preview-view.xhs-note,\n.markdown-source-view.xhs-note .cm-scroller,\n.xhs-note .lb-main,\n.xhs-note .lb-scroll,\n.xhs-note .lb-side,\n.xhs-note .lb-media-locked .lb-side { scrollbar-width: none; }\n.markdown-preview-view.xhs-note::-webkit-scrollbar,\n.markdown-source-view.xhs-note .cm-scroller::-webkit-scrollbar,\n.xhs-note .lb-main::-webkit-scrollbar,\n.xhs-note .lb-scroll::-webkit-scrollbar,\n.xhs-note .lb-side::-webkit-scrollbar { display: none; width: 0; height: 0; }\n\n/* 10-04 Owner：正文里的标签（#codex 那排）外面不要框，只留文字（颜色照旧）。\n   那圈灰框是插件 styles.css 里设置页「要 key / 必需」小标签的 .lb-tag 漏到笔记里来了（插件那边也已收窄到设置页）。 */\n.xhs-note .lb-tags .lb-tag {\n  display: inline;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  border-radius: 0;\n  box-shadow: none;\n  background: transparent;\n  font-size: 0.92em;\n  line-height: 1.65;\n  color: var(--link-color);\n}\n\n/* 10-04 Owner：正文视频的控制条（播放 / 进度 / 音量 / 全屏）和下面那行倍速「1×」平时藏着，鼠标放到视频上才出现；\n   控制条的显隐由插件 media-nav.js 切 video 的 controls 属性（键盘 Tab 到视频上也会出现），这里只管倍速那一行：用透明度，不占位变化 */\n.xhs-note .lb-media:has(video) .lb-media-tools { opacity: 0; transition: opacity .15s; }\n.xhs-note .lb-media:has(video):hover .lb-media-tools,\n.xhs-note .lb-media:has(video):focus-within .lb-media-tools { opacity: 1; }\n@media (hover: none) { .xhs-note .lb-media:has(video) .lb-media-tools { opacity: 1; } }\n\n/* ── 批次 D · L3 笔记页（10-08）：只在末尾追加，已有规则一条不改；插件把同一份（note.css）注入 head ── */\n/* N8 / N14：「现在抓全部评论」入口——只在桌面插件开着时显示（note-actions 给 body 加 lb-actions-on），手机上 / 插件没开时不露点了没反应的字 */\n.xhs-note .lb-act { display: none; }\nbody.lb-actions-on .xhs-note .lb-act { display: inline; margin-left: 8px; color: var(--text-muted); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font-size: .95em; }\nbody.lb-actions-on .xhs-note .lb-act:hover { color: var(--interactive-accent); }\n/* N9：正文标签（原帖话题）点了回目录按 #标签 筛：悬停下划线，颜色不变、不加框 */\nbody.lb-actions-on .xhs-note .lb-tags .lb-tag { cursor: pointer; }\nbody.lb-actions-on .xhs-note .lb-tags .lb-tag:hover { text-decoration: underline; text-underline-offset: 2px; }\n/* N17：Dataview（或它的 JS 查询）没开时不露批注 bootstrap 的源码，由页顶提示条说明原因 */\n.xhs-note pre.language-dataviewjs, .xhs-note pre:has(> code.language-dataviewjs) { display: none; }\n/* 1102：插件没开时 ```lb-page 批注块同样不露源码 */\n.xhs-note pre.language-lb-page, .xhs-note pre:has(> code.language-lb-page) { display: none; }\n/* N15：钉住时视频的倍速 / 循环行浮在视频左上角（仍只在悬停时出现），让出位置给批注框；视频本身不缩 */\n.xhs-note .lb-media-locked .lb-media:has(video) .lb-media-tools { position: absolute; left: 8px; top: 8px; z-index: 6; margin: 0; gap: 4px; padding: 0 6px; border-radius: 999px; background: rgb(0 0 0 / .45); }\n.xhs-note .lb-media-locked .lb-media:has(video) .lb-media-tools button { color: #fff; }\n/* F6：循环 / 连播和倍速同字号（不被上面 button:first-child / :last-child 的 18px 放大） */\n.xhs-note .lb-media-tools .lb-video-loop, .xhs-note .lb-media-tools .lb-video-playlist { font-size: 13px !important; }\n.xhs-note .lb-media-tools .lb-video-loop[aria-pressed="true"] { color: var(--text-normal); font-weight: 600; }\n/* 1101 作者「这个怎么跑下面去了，应该在视频左上角，播放时隐藏」：没钉住也一样——倍速 / 循环 / 全屏 / 连播浮在视频左上角（悬停才出）；\n   播放中收起，鼠标在画面上动才露 2 秒（media-nav 挂 .lb-playing / .lb-tools-awake；10-31 那条只写进了 note.css 副本，同步时丢了） */\n.xhs-note .lb-media:has(video) .lb-media-tools { position: absolute; left: 8px; top: 8px; z-index: 6; margin: 0; gap: 4px; padding: 0 6px; border-radius: 999px; background: rgb(0 0 0 / .45); }\n.xhs-note .lb-media:has(video) .lb-media-tools button { color: #fff; }\n.xhs-note .lb-media:has(video) .lb-media-tools .lb-video-loop[aria-pressed="true"], .xhs-note .lb-media:has(video) .lb-media-tools .lb-video-full[aria-pressed="true"] { color: #fff; }\n.xhs-note .lb-media.lb-playing:not(.lb-tools-awake) .lb-media-tools { opacity: 0 !important; pointer-events: none; }\n/* N10：划重点先乐观包上的那层（写上之前淡一点；没写上会退回） */\n.xhs-note mark.lb-mark-pending { opacity: .6; }\n/* N6：评论图预写的 width/height 只做占位（防跳），高度仍按比例由宽度算，不让 height 属性变成真高度 */\n.xhs-note .lb-comment-image { height: auto; }\n\n/* ── 1011 作者：打开一篇先露出原始 Markdown（属性块 + 带 link_brain 的 JSON、蓝色「Lb topbar」框、<!-- link-brain:content:start -->）再变正常页 ──\n   插件已让归档笔记直接以阅读视图打开（main.js previewOpenState）；这里是不靠 cssclasses 的第二道：cssclasses 要等 Obsidian\n   解析完这篇的属性才挂到视图上，早一两帧视图上还没有 .xhs-note，上面那些 .xhs-note 规则全不生效。只用归档笔记独有的东西认：\n   ①属性里有 link_brain 的属性块直接不显示；②顶栏 callout（lb-topbar 是我们自己的类型）不靠 .xhs-note 也去框、去标题；\n   ③视图里有带 data-lb-item 的 .lb-note、却还没挂上 .xhs-note 时整页先不露（visibility，占位不变），.xhs-note 一到立刻显示；\n      最多遮 1.2 秒（动画放行），哪怕 cssclasses 被删了也不会一直空白。 */\n.metadata-container:has(.metadata-property[data-property-key="link_brain"]) { display: none !important; }\n.callout[data-callout="lb-topbar"] { margin: 2px 0 16px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; mix-blend-mode: normal; font-size: 0.86em; }\n.callout[data-callout="lb-topbar"] .callout-title { display: none; }\n.callout[data-callout="lb-topbar"] .callout-content { padding: 0; }\n.callout[data-callout="lb-topbar"] p { margin: 0; }\n.callout[data-callout="lb-topbar"] a, .callout[data-callout="lb-topbar"] a.internal-link { color: var(--text-muted); text-decoration: none; }\n@keyframes lb-unveil { from { visibility: hidden; } to { visibility: visible; } }\n.markdown-preview-view:not(.xhs-note):has(> .markdown-preview-sizer > div > .lb-note[data-lb-item]) > .markdown-preview-sizer,\n.markdown-source-view:not(.xhs-note):has(.lb-note[data-lb-item]) .cm-sizer { animation: lb-unveil 0.01s linear 1.2s both; }\n\n/* 1023：图上角标「n / N」+ 图钉太重（深灰胶囊 + 白圆），改成同一套浅色半透明小胶囊，高度对齐、字号 12px 和正文辅助字一致 */\n.xhs-note .lb-counter{top:10px;right:44px;height:26px;padding:0 10px;display:flex;align-items:center;box-sizing:border-box;font-size:12px;font-variant-numeric:tabular-nums;letter-spacing:.02em;color:rgb(0 0 0 / .72);background:rgb(255 255 255 / .72);backdrop-filter:blur(6px);box-shadow:none;}\n.xhs-note .lb-media-pin{top:10px;right:10px;width:26px;height:26px;padding:5px;background:rgb(255 255 255 / .72);backdrop-filter:blur(6px);box-shadow:none;color:rgb(0 0 0 / .55);}\n.xhs-note .lb-media-pin svg{width:16px;height:16px;}\n.xhs-note .lb-media-pin[aria-pressed=true]{color:rgb(0 0 0 / .85);}\n.theme-dark .xhs-note .lb-counter,.theme-dark .xhs-note .lb-media-pin{background:rgb(0 0 0 / .42);color:rgb(255 255 255 / .85);}\n\n/* 1026 作者「你看它不是全屏」：视频「全屏」= 整块铺满屏幕；1219 改为全屏无黑边纯画面 + 鼠标下移（或按 Enter）浮出单层半透明弹幕控制底栏，闲置自动收起。\n   1220 加固：① 三重 .is-lb-fullscreen 特异度（0,5,0）压过阅读态 .lb-media-locked .lb-media:has(video) .lb-media-tools（0,4,1）与任何旧样式；\n   ② 用 left:16px + right:16px + margin:0 auto + fit-content 居中，彻底不用 translate(-50%)，根绝任何级联异常导致左半边移出视口 */\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen { position: relative; background: #000; display: flex; flex-direction: column; justify-content: center; width: 100vw; height: 100vh; max-width: none; margin: 0; padding: 0; border-radius: 0; overflow: hidden; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen.lb-fs-idle, .xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen.lb-fs-idle video { cursor: none; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-carousel { flex: 1 1 auto; min-height: 0; width: 100% !important; height: auto !important; max-height: none !important; border-radius: 0 !important; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-slide { height: 100% !important; max-height: none !important; display: flex; align-items: center; justify-content: center; background: #000; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-slide video, .xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-slide img { width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; object-fit: contain; border-radius: 0; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools { position: absolute !important; left: 16px !important; right: 16px !important; top: auto !important; bottom: 58px !important; margin: 0 auto !important; z-index: 10 !important; display: flex !important; align-items: center !important; justify-content: center !important; width: fit-content !important; max-width: calc(100% - 32px) !important; min-height: 44px; box-sizing: border-box !important; flex-wrap: nowrap; gap: 6px !important; padding: 6px 14px !important; border-radius: 999px !important; background: rgb(18 18 22 / .84) !important; backdrop-filter: blur(12px); border: 1px solid rgb(255 255 255 / .16) !important; box-shadow: 0 8px 28px rgb(0 0 0 / .48) !important; opacity: 0 !important; pointer-events: none !important; transform: translateY(8px) !important; transition: opacity .18s ease, transform .18s ease; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools:has(.lb-dm-fsbox) { width: min(780px, calc(100% - 32px)) !important; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen.lb-fs-dock-on .lb-media-tools { opacity: 1 !important; pointer-events: auto !important; transform: translateY(0) !important; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools > button { color: #fff !important; font-size: 13px !important; height: 30px; padding: 0 10px; border-radius: 999px; white-space: nowrap; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools > button:hover { background: rgb(255 255 255 / .14); }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools .lb-video-speed { order: 10; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools .lb-video-loop { order: 11; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools .lb-video-playlist { order: 12; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools .lb-video-full { order: 13; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools .lb-video-loop[aria-pressed="true"] { background: rgb(255 255 255 / .22); border-radius: 999px; }\n.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-pin, .xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-side-resize { display: none !important; }\n@media (max-width: 680px) { .xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools { flex-wrap: wrap; border-radius: 18px !important; padding: 8px 12px !important; } }\n.xhs-note .lb-media-tools .lb-video-full { font-size: 13px !important; }\n.xhs-note .lb-media-tools .lb-video-full[aria-pressed="true"] { color: var(--text-normal); font-weight: 600; }\n.lb-fs-fallback { position: fixed !important; inset: 0 !important; z-index: var(--layer-modal, 50) !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; margin: 0 !important; }\n';
+    module2.exports = `/* Link Brain · Xiaohongshu human view
+   只作用于 cssclasses: [link-brain, xhs-note]。
+   render.py 会把这份受管 CSS 同步到 vault/.obsidian/snippets/link-brain.css。
+   Reading View + Live Preview 共用同一套视觉。
+*/
+
+/* lb-tokens:begin — LWA 样式集（1027）。唯一源：link_brain/assets/lb-tokens.css；改这里，再跑 python tools/sync_tokens.py
+   拷进 lb-page-lib.js 的 LB_SHARED_CSS（页面，手机上也有）、插件 styles.css（设置页）、link-brain.css / note.css（笔记页）。
+   tests/test_tokens_1027.py 锁住四份逐字相同。规则：新界面只用这里的名字（CONVENTIONS「样式集」），不再手写字体栈 / 字号 / 灰。
+   黑白为主：颜色全映射到 Obsidian 主题变量，深浅色都跟着走；橙 / 红只给状态。
+   用户能改的五个（目录「Aa 样式」，存插件设置 catalogLayout.theme）：标题字体 / 正文字体 / 数字字体 / 字号倍数 / 卡片间距，
+   由 LB.applyTheme / plugin.applyTheme 写成页面根上的行内变量，只在 body 上给默认值。 */
+body{--lb-warn:var(--text-warning,var(--color-orange));--lb-warn-bg:var(--background-secondary);--lb-warn-border:var(--background-modifier-border);--lb-danger:var(--text-error);--lb-danger-bg:var(--background-secondary);--lb-ok:var(--text-success,var(--color-green));--lb-star:var(--color-yellow,#d9a21b);}
+@supports (color: color-mix(in srgb, red, blue)){body{--lb-warn-bg:color-mix(in srgb,var(--lb-warn) 14%,var(--background-primary));--lb-warn-border:color-mix(in srgb,var(--lb-warn) 35%,var(--background-modifier-border));--lb-danger-bg:color-mix(in srgb,var(--text-error) 12%,var(--background-primary));}}
+body{--lb-font-title-base:"LB Cinzel","Cinzel","Trajan Pro","Times New Roman",serif;--lb-font-serif:"Noto Serif SC","Source Han Serif SC","Source Han Serif CN","Songti SC","STSong","SimSun",serif;--lb-font-num-base:"LB Cormorant","Cormorant Garamond",Georgia,"Noto Serif SC","Songti SC","SimSun",serif;--lb-font-body-base:"Noto Sans SC","Segoe UI","Microsoft YaHei UI",sans-serif;--lb-font-title:var(--lb-font-title-base);--lb-font-num:var(--lb-font-num-base);--lb-font-body:var(--lb-font-body-base);--lb-scale:1;--lb-gap:24px;--lb-space-1:4px;--lb-space-2:8px;--lb-space-3:12px;--lb-space-4:16px;--lb-space-5:24px;--lb-space-6:32px;--lb-radius:8px;--lb-radius-pill:999px;--lb-ctl-h:34px;--lb-num-feat:lining-nums tabular-nums;}
+body,.lb-page-host,.lb-scope{--lb-ink:var(--text-normal);--lb-muted:var(--text-muted);--lb-faint:var(--text-faint);--lb-line:var(--background-modifier-border);--lb-surface:var(--background-primary);--lb-soft:var(--background-secondary);--lb-accent:var(--text-normal);--lb-fs-display:calc(clamp(30px,6.5cqi,96px) * var(--lb-scale,1));--lb-fs-h1:calc(18px * var(--lb-scale,1));--lb-fs-h2:calc(16px * var(--lb-scale,1));--lb-fs-body:calc(13.5px * var(--lb-scale,1));--lb-fs-small:calc(12px * var(--lb-scale,1));--lb-fs-micro:calc(11px * var(--lb-scale,1));--lb-fs-num-lg:calc(34px * var(--lb-scale,1));--lb-fs-num:calc(15px * var(--lb-scale,1));}
+.lb-btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--lb-space-2);height:var(--lb-ctl-h);padding:0 var(--lb-space-4);border:1px solid var(--lb-line);border-radius:var(--lb-radius);background:var(--lb-surface);color:var(--lb-ink);box-shadow:none;font:500 var(--lb-fs-body)/1 var(--lb-font-body);white-space:nowrap;cursor:pointer;transition:background-color .15s,color .15s,border-color .15s;}
+.lb-btn:hover{border-color:var(--lb-ink);}
+.lb-btn:disabled,.lb-btn[aria-disabled="true"]{opacity:.45;cursor:default;}
+.lb-btn.is-primary{background:var(--lb-accent);border-color:var(--lb-accent);color:var(--lb-surface);}
+.lb-btn-pill{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:var(--lb-ctl-h);padding:0 14px;border:1px solid var(--lb-ink);border-radius:var(--lb-radius-pill);background:var(--lb-surface);color:var(--lb-ink);box-shadow:none;font:500 var(--lb-fs-body)/1 var(--lb-font-body);white-space:nowrap;cursor:pointer;transition:background-color .2s,color .2s;}
+.lb-btn-pill:hover,.lb-btn-pill.is-on{background:var(--lb-ink);color:var(--lb-surface);}
+.lb-input{height:var(--lb-ctl-h);box-sizing:border-box;padding:0 var(--lb-space-3);border:1px solid var(--lb-line);border-radius:var(--lb-radius);background:var(--lb-surface);color:var(--lb-ink);box-shadow:none;font:var(--lb-fs-body)/1.4 var(--lb-font-body);}
+.lb-input:focus{outline:none;border-color:var(--lb-ink);box-shadow:none;}
+.lb-input::placeholder{color:var(--lb-faint);}
+.lb-label{font:500 var(--lb-fs-small)/1.4 var(--lb-font-body);color:var(--lb-muted);}
+.lb-num:not(input){font-family:var(--lb-font-num);font-style:italic;font-variant-numeric:var(--lb-num-feat);}
+.lb-kicker{font:700 var(--lb-fs-micro)/1 var(--lb-font-title);letter-spacing:.26em;text-transform:uppercase;color:var(--lb-muted);}
+/* lb-tokens:end */
+
+.xhs-note {
+  --lbn-gap: clamp(16px, 2vw, 28px);
+  --lbn-radius: 16px;
+  --lb-body-size: clamp(15px, 1.15vw, 17px);
+  --lb-comment-size: clamp(14px, 1vw, 15.5px);
+  --lbn-line: color-mix(in srgb, var(--text-normal) 12%, transparent);
+  --lb-reply-line: color-mix(in srgb, var(--text-muted) 24%, transparent);
+  --lbn-surface: color-mix(in srgb, var(--background-secondary) 88%, transparent);
+  --file-line-width: 1380px;
+}
+
+/* 容器必须建在父节点上；sizer 自己当容器时会出现断点半生效。 */
+.markdown-preview-view.xhs-note,
+.markdown-source-view.xhs-note {
+  container-type: inline-size;
+  container-name: link-brain-note;
+}
+
+.markdown-preview-view.xhs-note .markdown-preview-sizer,
+.markdown-source-view.xhs-note .cm-contentContainer {
+  width: min(100%, 1380px);
+  max-width: min(100%, 1380px) !important;
+  box-sizing: border-box;
+}
+
+.markdown-preview-view.xhs-note .markdown-preview-sizer {
+  padding-left: clamp(10px, 2vw, 28px);
+  padding-right: clamp(10px, 2vw, 28px);
+}
+
+.xhs-note .metadata-container {
+  display: none !important;
+}
+
+.markdown-source-view.xhs-note .cm-line:has(.cm-comment) {
+  display: none !important;
+}
+
+.xhs-note .inline-title {
+  font-size: clamp(1.42rem, 2.4vw, 2.1rem);
+  line-height: 1.22;
+  margin-bottom: 0.55em;
+  letter-spacing: -0.015em;
+}
+
+.xhs-note .callout[data-callout="link-brain-comment"],
+.xhs-note .callout[data-callout="quote"] {
+  margin: 0 0 clamp(14px, 2vw, 22px);
+  padding: 10px 13px;
+  border: 0;
+  border-left: 3px solid var(--interactive-accent);
+  border-radius: 10px;
+  background: var(--lbn-surface);
+  box-shadow: none;
+}
+
+.xhs-note .callout[data-callout="link-brain-comment"] .callout-title,
+.xhs-note .callout[data-callout="quote"] .callout-title {
+  display: none;
+}
+
+.xhs-note .callout[data-callout="link-brain-comment"] .callout-content,
+.xhs-note .callout[data-callout="quote"] .callout-content {
+  padding: 0;
+  font-size: clamp(13.5px, 1.1vw, 15px);
+  line-height: 1.55;
+}
+
+.xhs-note .callout[data-callout="link-brain-comment"] p,
+.xhs-note .callout[data-callout="quote"] p {
+  margin: 0.25em 0;
+}
+
+/*
+  真·左右两栏（Owner 2026-09-15）：grid 两列——左栏 \`.lb-side\`（图片+作者）sticky 固定，
+  右栏 \`.lb-main\`（正文+评论）随页滚动。正文改成 HTML（\`_body_html\`），整块 \`.lb-note\`
+  是一个连续 HTML 块、内部无空行，Obsidian 不会把它闭合，两个容器才立得住。
+  48.5% 是此前等宽两栏的比例；图片 width/max-height/object-fit 不动、头像不动（Owner：其他比例不变）。
+*/
+.xhs-note .lb-note {
+  display: grid;
+  grid-template-columns: 48.5% 1fr;
+  column-gap: var(--lbn-gap);
+  align-items: start;
+  width: 100%;
+  min-width: 0;
+}
+
+.xhs-note .lb-note.lb-no-media {
+  display: block;
+  max-width: 780px;
+  margin-inline: auto;
+}
+
+.xhs-note .lb-side {
+  position: sticky;
+  top: 8px;
+  align-self: start;
+  min-width: 0;
+}
+
+.xhs-note .lb-main {
+  min-width: 0;
+  height: min(78vh, 860px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.xhs-note .inline-title { display: none; }
+.xhs-note .lb-scroll { overflow-y: auto; min-height: 0; padding-right: 12px; scrollbar-width: thin; }
+.xhs-note .lb-no-media .lb-main { height: auto; }
+.xhs-note .lb-author-row { flex-shrink: 0; }
+.xhs-note .lb-note-title { font-size: 1.2em; line-height: 1.5; margin: 0 0 14px; }
+/* 1031 B 站多 P：标题下面「分 P　P1 P2 …」，当前这 P 实心 */
+.xhs-note .lb-parts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -6px 0 14px; font-size: 13px; }
+.xhs-note .lb-parts-label { color: var(--text-muted); margin-right: 2px; }
+.xhs-note .lb-part { padding: 1px 10px; border-radius: 999px; border: 1px solid var(--background-modifier-border); color: var(--text-normal); text-decoration: none; cursor: pointer; font-variant-numeric: tabular-nums; }
+.xhs-note .lb-part:hover { border-color: var(--interactive-accent); color: var(--text-accent); }
+.xhs-note .lb-part.is-current { background: var(--interactive-accent); border-color: var(--interactive-accent); color: var(--text-on-accent); cursor: default; }
+/* 1031 她：B 站笔记——标题就是原文链接；视频左栏默认放大到 60%，右下角拖着改宽（note-tools.js 存本机）；视频外面不要灰底 */
+.xhs-note .lb-title-link { color: inherit; text-decoration: none; }
+.xhs-note .lb-title-link:hover { color: var(--text-accent); }
+.xhs-note .lb-note[data-lb-item^="bili-"] { grid-template-columns: var(--lb-side-w, 60%) 1fr; }
+.xhs-note .lb-note[data-lb-item^="bili-"] .lb-media { position: relative; }
+.xhs-note .lb-note[data-lb-item^="bili-"] .lb-carousel { background: transparent; }
+.xhs-note .lb-note[data-lb-item^="bili-"] .lb-slide video { display: block; background: #000; border-radius: var(--lbn-radius); }
+.xhs-note .lb-side-resize { position: absolute; right: -6px; bottom: -6px; width: 18px; height: 18px; cursor: nwse-resize; z-index: 7; opacity: .35; transition: opacity .15s; touch-action: none; }
+.xhs-note .lb-side-resize::before { content: ""; position: absolute; right: 5px; bottom: 5px; width: 8px; height: 8px; border-right: 2px solid var(--text-muted); border-bottom: 2px solid var(--text-muted); }
+.xhs-note .lb-media:hover .lb-side-resize, .xhs-note .lb-side-resize.is-dragging { opacity: 1; }
+.lb-inbox .metadata-container,.lb-catalog .metadata-container { display: none!important; }
+.lb-catalog .inline-title { display: none!important; }
+
+.xhs-note .lb-media {
+  width: 100%;               /* 图片占满左栏（Owner 2026-09-07：图左评论右） */
+  margin: 2px 0 12px;
+  min-width: 0;
+}
+
+/* 只有手机大小才收成单栏；此时左栏不再 sticky。桌面 / 普通窄 pane 继续左固定右滚动。 */
+@container link-brain-note (max-width: 600px) {
+  .xhs-note .lb-note {
+    display: block;
+  }
+  .xhs-note .lb-side {
+    position: static;
+    margin-bottom: 14px;
+  }
+  .xhs-note .lb-main { height: auto; overflow: visible; }
+  .xhs-note .lb-scroll { overflow: visible; }
+  .xhs-note .lb-media {
+    width: 100%;
+    margin: 0 0 14px;
+  }
+}
+
+.xhs-note .lb-carousel {
+  position: relative;
+  display: flex !important;
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto !important;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  border-radius: var(--lbn-radius);
+  background: var(--background-secondary);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-muted) 28%, transparent) transparent;
+}
+
+.xhs-note .lb-slide {
+  position: relative;
+  flex: 0 0 100% !important;
+  width: 100%;
+  min-width: 100% !important;
+  margin: 0 !important;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.xhs-note .lb-slide img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: min(78vh, 860px);
+  object-fit: contain;
+  object-position: center;
+  border-radius: var(--lbn-radius);
+  margin: 0;
+}
+
+.xhs-note .lb-counter {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 4;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1;
+  color: white;
+  background: rgb(0 0 0 / 0.56);
+  backdrop-filter: blur(5px);
+}
+
+.xhs-note .lb-video-badge {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 4;
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  color: white;
+  background: rgb(0 0 0 / 0.68);
+  pointer-events: none;
+}
+
+.xhs-note .lb-detail {
+  font-size: var(--lb-body-size);
+  line-height: 1.72;
+  overflow-wrap: anywhere;
+}
+
+.xhs-note .lb-author-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 2px 0 14px;
+}
+
+/* 恢复 9/4 晚上稳定版：30px、无外框，不再用 9/5 凌晨的 28px + border。 */
+.xhs-note .lb-author-dot {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--interactive-accent) 24%, var(--background-secondary));
+}
+
+.xhs-note .lb-author-copy {
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.xhs-note .lb-author-name {
+  font-weight: 700;
+  color: var(--text-normal);
+}
+
+.xhs-note .lb-post-meta {
+  margin-top: 2px;
+  font-size: 0.78em;
+  color: var(--lb-muted);
+}
+
+/* 正文现在是 HTML \`<p>\`（在 .lb-body 里）；字号/行高保持原样。 */
+.xhs-note .lb-body p {
+  font-size: var(--lb-body-size);
+  line-height: 1.72;
+  color: var(--text-normal);
+  margin: 0 0 0.82em;
+  overflow-wrap: anywhere;
+}
+
+.xhs-note .lb-body p:last-child {
+  margin-bottom: 0;
+}
+
+.xhs-note mark {
+  border-radius: 3px;
+  padding: 0 2px;
+}
+/* 1015 作者：划重点默认黄色，可换绿 / 蓝 / 粉 / 紫；点一下已划的出小条（换色 / 取消） */
+.xhs-note mark { background: rgba(255, 214, 10, .42); color: inherit; }
+.theme-dark .xhs-note mark { background: rgba(255, 214, 10, .32); }
+.xhs-note mark.lb-hl-green { background: rgba(80, 200, 120, .34); }
+.xhs-note mark.lb-hl-blue { background: rgba(80, 160, 255, .32); }
+.xhs-note mark.lb-hl-pink { background: rgba(255, 120, 170, .32); }
+.xhs-note mark.lb-hl-purple { background: rgba(170, 120, 255, .32); }
+body.lb-actions-on .xhs-note .lb-scroll mark { cursor: pointer; }
+.xhs-note mark.lb-mark-pending { opacity: .65; }
+.lb-hl-pop { position: fixed; z-index: var(--layer-menu, 65); display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 999px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); box-shadow: 0 4px 16px rgba(0, 0, 0, .16); }
+.lb-hl-pop button { box-shadow: none !important; cursor: pointer; }
+.lb-hl-pop .lb-hl-dot { width: 18px; height: 18px; padding: 0 !important; border-radius: 50% !important; border: 2px solid transparent !important; }
+.lb-hl-pop .lb-hl-dot.is-on { border-color: var(--text-normal) !important; }
+.lb-hl-pop .lb-hl-dot-yellow { background: rgb(255, 214, 10) !important; }
+.lb-hl-pop .lb-hl-dot-green { background: rgb(80, 200, 120) !important; }
+.lb-hl-pop .lb-hl-dot-blue { background: rgb(80, 160, 255) !important; }
+.lb-hl-pop .lb-hl-dot-pink { background: rgb(255, 120, 170) !important; }
+.lb-hl-pop .lb-hl-dot-purple { background: rgb(170, 120, 255) !important; }
+.lb-hl-pop .lb-hl-off { height: auto !important; padding: 1px 6px !important; border: 0 !important; background: transparent !important; color: var(--text-muted); font-size: 12px; }
+.lb-hl-pop .lb-hl-off:hover { color: var(--text-normal); }
+.lb-hl-pop .lb-hl-act { height: auto !important; padding: 2px 8px !important; border: 0 !important; background: transparent !important; color: var(--text-normal); font-size: 13px; line-height: 1.4; }
+.lb-hl-pop .lb-hl-act:hover { color: var(--text-muted); }
+/* 1015 作者：正文下面「视频文字稿 / 视频画面文字」折叠标题改小字、浅色 */
+.xhs-note details.lb-transcript > summary { font-size: 12px; color: var(--text-faint); font-weight: 400; cursor: pointer; }
+.xhs-note details.lb-transcript > summary:hover { color: var(--text-muted); }
+
+
+/* 顶部原文/机读版/附件：保留 9/5 已确认的分隔符间距。 */
+.xhs-note .callout[data-callout="link-brain-file"] {
+  margin: 2px 0 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  mix-blend-mode: normal;
+  font-size: 0.86em;
+  color: var(--text-muted);
+}
+
+.xhs-note .callout[data-callout="link-brain-file"] .callout-title {
+  display: none;
+}
+
+.xhs-note .callout[data-callout="link-brain-file"] .callout-content {
+  padding: 0;
+}
+
+.xhs-note .callout[data-callout="link-brain-file"] p {
+  margin: 0;
+  word-spacing: 0.32em;
+  line-height: 1.75;
+}
+
+.xhs-note .callout[data-callout="link-brain-file"] p + p {
+  margin-top: 6px;
+}
+
+.xhs-note .callout[data-callout="link-brain-file"] a,
+.xhs-note .callout[data-callout="link-brain-file"] a.internal-link {
+  color: var(--text-muted);
+  text-decoration: none;
+}
+
+.xhs-note .callout[data-callout="link-brain-file"] a:hover,
+.xhs-note .callout[data-callout="link-brain-file"] a.internal-link:hover {
+  color: var(--interactive-accent);
+  text-decoration: underline;
+}
+
+/* 顶部 原文·机读版 入口：无框，链接用主题的链接色（不再发灰）。Owner 2026-09-17。 */
+.xhs-note .callout[data-callout="lb-topbar"] {
+  margin: 2px 0 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  mix-blend-mode: normal;
+  font-size: 0.86em;
+}
+.xhs-note .callout[data-callout="lb-topbar"] .callout-title { display: none; }
+.xhs-note .callout[data-callout="lb-topbar"] .callout-content { padding: 0; }
+.xhs-note .callout[data-callout="lb-topbar"] p {
+  margin: 0;
+  word-spacing: 0.28em;
+  line-height: 1.7;
+}
+/* Owner 要发灰，跟下面的附件文件链接一样。 */
+.xhs-note .callout[data-callout="lb-topbar"] a,
+.xhs-note .callout[data-callout="lb-topbar"] a.internal-link {
+  color: var(--text-muted);
+  text-decoration: none;
+}
+.xhs-note .callout[data-callout="lb-topbar"] a:hover,
+.xhs-note .callout[data-callout="lb-topbar"] a.internal-link:hover {
+  color: var(--interactive-accent);
+  text-decoration: underline;
+}
+
+.xhs-note .lb-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 0 6px;
+}
+
+.xhs-note .lb-tag {
+  display: inline;
+  padding: 0;
+  border-radius: 0;
+  font-size: 0.92em;
+  line-height: 1.65;
+  color: var(--link-color);
+  background: transparent;
+}
+
+.xhs-note .lb-engagement {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 9px 0 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--lbn-line);
+  font-size: 0.78em;
+  color: var(--lb-muted);
+}
+
+.xhs-note .lb-comments {
+  margin-top: 14px;
+}
+
+.xhs-note .lb-comment {
+  margin: 0 0 17px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--lb-comment-size);
+  line-height: 1.62;
+}
+
+.xhs-note .lb-comment-author {
+  margin-bottom: 2px;
+  font-family: var(--lb-font-body);
+  font-size: 0.86em;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.xhs-note .lb-comment-text {
+  font-family: "Kaiti SC", STKaiti, KaiTi, "楷体", serif;
+  font-size: 1.04em;
+  color: var(--text-normal);
+  overflow-wrap: anywhere;
+}
+
+.xhs-note .lb-reply-target {
+  color: var(--text-muted);
+}
+
+.xhs-note .lb-comment-actions {
+  margin-top: 2px;
+  font-family: var(--lb-font-body);
+  font-size: 0.72em;
+  color: var(--text-faint);
+}
+
+.xhs-note .lb-replies {
+  position: relative;
+  margin-top: 8px;
+  margin-left: clamp(8px, 1.25vw, 15px);
+  padding-left: clamp(11px, 1.45vw, 17px);
+  border-left: 1px solid var(--lb-reply-line);
+}
+
+.xhs-note .lb-reply {
+  margin-bottom: 10px;
+  font-size: 0.97em;
+}
+
+.xhs-note .lb-comments-note {
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--background-secondary);
+  font-size: 0.8em;
+  color: var(--text-muted);
+}
+
+.xhs-note .lb-more-replies {
+  margin-top: 1px;
+  font-family: var(--lb-font-body);
+  font-size: 0.76em;
+  color: var(--text-muted);
+}
+
+.xhs-note .lb-comment-media {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.xhs-note .lb-comment-image {
+  width: auto;
+  max-width: min(180px, 48%);
+  max-height: 180px;
+  border-radius: 9px;
+  object-fit: contain;
+  margin: 0;
+}
+/* 0928 Owner：表情包小一点，截图/表格/流程图大一点，多张并排 */
+.xhs-note .lb-comment-image.lb-ci-sticker { max-width: 96px; max-height: 96px; }
+.xhs-note .lb-comment-image.lb-ci-photo { max-width: min(260px, 70%); max-height: 260px; }
+.xhs-note .lb-comment-image.lb-ci-doc { max-width: 100%; max-height: 520px; }
+.xhs-note .lb-comment-media.lb-ci-n2,
+.xhs-note .lb-comment-media.lb-ci-n3 { display: grid; gap: 6px; align-items: start; }
+.xhs-note .lb-comment-media.lb-ci-n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.xhs-note .lb-comment-media.lb-ci-n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.xhs-note .lb-ci-n2 .lb-comment-image.lb-ci-doc,
+.xhs-note .lb-ci-n3 .lb-comment-image.lb-ci-doc,
+.xhs-note .lb-ci-n2 .lb-comment-image.lb-ci-photo,
+.xhs-note .lb-ci-n3 .lb-comment-image.lb-ci-photo { width: 100%; max-width: 100%; max-height: 360px; object-fit: cover; object-position: top; }
+/* 机读版里的 Mermaid 流程图：缩放到一屏宽，不横向拖（0928 Owner：别像清明上河图） */
+.markdown-rendered .mermaid svg { max-width: 100% !important; height: auto; }
+.markdown-rendered .mermaid { overflow: visible; text-align: center; }
+
+.xhs-note .lb-empty {
+  color: var(--lb-muted);
+  font-size: 0.9em;
+}
+
+/* 600–800px 仍保持两栏；这里只保留原来的图片高度/文字响应规则，不再改 lb-media 宽度。 */
+@container link-brain-note (max-width: 800px) {
+  .xhs-note .lb-slide img {
+    max-height: 70vh;
+  }
+
+  .xhs-note .lb-detail {
+    font-size: clamp(15px, 3.6cqi, 16px);
+    line-height: 1.68;
+  }
+
+  .xhs-note .lb-replies {
+    margin-left: 6px;
+    padding-left: 10px;
+  }
+
+  .xhs-note .lb-comment {
+    font-size: clamp(13.8px, 3.4cqi, 15px);
+  }
+}
+
+@container link-brain-note (max-width: 480px) {
+  .xhs-note .inline-title {
+    font-size: clamp(1.32rem, 6.4cqi, 1.68rem);
+  }
+
+  .xhs-note .lb-counter,
+  .xhs-note .lb-video-badge {
+    font-size: 11px;
+  }
+
+  .xhs-note .lb-author-dot {
+    width: 27px;
+    height: 27px;
+    flex-basis: 27px;
+  }
+
+  .xhs-note .lb-replies {
+    margin-left: 3px;
+    padding-left: 8px;
+  }
+}
+
+/* Search reader: images, author text and comments form one vertical document. */
+.lb-source-reader .lb-note{display:block!important;}
+.lb-source-reader .lb-side{position:static!important;}
+.lb-source-reader .lb-main{height:auto!important;overflow:visible!important;}
+.lb-source-reader .lb-scroll{overflow:visible!important;}
+.lb-source-reader .lb-slide img,.lb-source-reader .lb-slide video{max-height:48vh!important;}
+
+/* Controls sit outside the media rather than over the picture/video. */
+.lb-visually-hidden{position:absolute!important;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
+.xhs-note .lb-media{position:relative;}
+.xhs-note .lb-carousel:has(video)::scroll-button(left),.xhs-note .lb-carousel:has(video)::scroll-button(right){content:none!important;display:none!important;}
+@supports selector(.lb-carousel::scroll-button(left)){
+ /* 1220 作者「像素级复刻」小红书网页版：28px 圆、离边 16px、细线箭头；翻到头的那一侧变淡 */
+ .xhs-note .lb-carousel:not(:has(video))::scroll-button(left),.xhs-note .lb-carousel:not(:has(video))::scroll-button(right){position:absolute;top:50%;transform:translateY(-50%);z-index:5;width:28px;height:28px;padding:0;box-sizing:border-box;border:0;border-radius:50%;background:rgb(64 64 64 / .25) center/28px 28px no-repeat;backdrop-filter:blur(4px);opacity:0;cursor:pointer;}
+ .xhs-note .lb-carousel:not(:has(video)):has(.lb-slide:nth-child(2))::scroll-button(left){content:'';left:16px;right:auto;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Cpath d='M15.5 8.5L10 14l5.5 5.5' fill='none' stroke='white' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");}
+ .xhs-note .lb-carousel:not(:has(video)):has(.lb-slide:nth-child(2))::scroll-button(right){content:'';right:16px;left:auto;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Cpath d='M12.5 8.5L18 14l-5.5 5.5' fill='none' stroke='white' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");}
+ .xhs-note .lb-carousel:hover::scroll-button(left),.xhs-note .lb-carousel:hover::scroll-button(right){opacity:1;}
+ .xhs-note .lb-carousel:hover::scroll-button(left):disabled,.xhs-note .lb-carousel:hover::scroll-button(right):disabled{opacity:.5;cursor:not-allowed;}
+}
+.xhs-note .lb-counter{right:48px;}
+.xhs-note .lb-carousel:has(video) .lb-slide:not(:has(video)){display:none!important;}
+.xhs-note .lb-carousel:has(video){overflow:hidden!important;}
+.xhs-note .lb-media-pin{position:absolute;right:8px;top:8px;z-index:6;border:0;box-shadow:0 1px 4px #0002;background:var(--background-primary);color:var(--text-muted);border-radius:50%;width:30px;height:30px;padding:6px;cursor:pointer;}
+.xhs-note .lb-media-pin svg{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;}
+.xhs-note .lb-media-pin[aria-pressed=true]{color:var(--text-normal);}.xhs-note .lb-media-pin[aria-pressed=true] svg{fill:currentColor;}
+.xhs-note .lb-media:has(.lb-media-tools) .lb-counter{display:none;}
+.xhs-note .lb-media-tools{display:flex;align-items:center;justify-content:center;gap:16px;margin-top:8px;}
+.xhs-note .lb-media-tools button{background:transparent;box-shadow:none;border:0;color:var(--text-muted);font:inherit;font-size:13px;padding:4px 10px;height:30px;cursor:pointer;}
+.xhs-note .lb-media-tools button:first-child,.xhs-note .lb-media-tools button:last-child{font-size:18px;}
+.xhs-note .lb-media-tools .lb-video-speed{font-size:13px!important;touch-action:none;cursor:ew-resize;user-select:none;}
+.xhs-note .lb-thumbnails{display:grid;grid-template-columns:repeat(auto-fill,minmax(56px,1fr));gap:7px;max-height:240px;overflow:auto;margin-top:10px;padding:4px;}
+.xhs-note .lb-thumbnails[hidden]{display:none!important;}
+.xhs-note .lb-thumbnails button{display:flex;flex-direction:column;align-items:center;gap:3px;height:auto;padding:3px;border:1px solid transparent;background:var(--background-secondary);box-shadow:none;font-size:11px;color:var(--text-muted);}
+.xhs-note .lb-thumbnails button.is-current{border-color:var(--text-muted);}
+.xhs-note .lb-thumbnails img{height:62px;width:100%;object-fit:cover;margin:0;border-radius:3px;}
+.xhs-note .lb-note.lb-media-free .lb-side{position:static!important;}
+.xhs-note .lb-note.lb-media-free .lb-main{height:auto!important;overflow:visible!important;}
+.xhs-note .lb-note.lb-media-free .lb-scroll{overflow:visible!important;}
+.lb-source-reader .lb-note.lb-media-locked{display:flex!important;flex-direction:column;height:var(--lb-reader-height,calc(100vh - 150px));}
+.lb-source-reader .lb-media-locked .lb-side{flex:none;width:100%;}
+.lb-source-reader .lb-media-locked .lb-slide img,.lb-source-reader .lb-media-locked .lb-slide video{max-height:min(36vh,calc(var(--lb-reader-height,100vh) * .42))!important;}
+.lb-source-reader .lb-media-locked .lb-main{flex:1;min-height:100px;width:100%;height:auto!important;overflow:hidden!important;}
+.lb-source-reader .lb-media-locked .lb-scroll{overflow:auto!important;}
+@container link-brain-note (max-width:600px){
+ .xhs-note .lb-note.lb-media-locked{display:flex;flex-direction:column;height:var(--lb-reader-height,calc(100vh - 150px));}
+ .xhs-note .lb-media-locked .lb-side{flex:none;width:100%;}
+ .xhs-note .lb-media-locked .lb-slide img,.xhs-note .lb-media-locked .lb-slide video{max-height:min(36vh,calc(var(--lb-reader-height,100vh) * .42))!important;}
+ .xhs-note .lb-media-locked .lb-main{flex:1;min-height:100px;width:100%;overflow:hidden;}
+ .xhs-note .lb-media-locked .lb-scroll{overflow:auto;}
+}
+
+/* Evidence stays in the existing reader; no extra window. */
+.lb-evidence-bar{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;background:var(--background-primary);border-bottom:1px solid var(--background-modifier-border);font-size:12px;}
+.lb-evidence-bar details{max-width:100%;}.lb-evidence-bar blockquote{max-height:180px;overflow:auto;white-space:pre-wrap;}
+/* 1026 作者：不要紫色框——淡黄底，像荧光笔 */
+.lb-evidence-hit{outline:none!important;background:rgba(255,214,102,.38)!important;border-radius:3px;}
+/* 1022 落到图 / 视频上：描圈会被轮播裁掉，改外发光脉冲 */
+.lb-media-hit{outline:none!important;box-shadow:0 0 0 3px rgba(255,190,70,.75)!important;border-radius:6px;}
+@keyframes lbmediahit{0%,100%{box-shadow:0 0 0 4px var(--interactive-accent),0 0 18px 4px var(--interactive-accent)}50%{box-shadow:0 0 0 1px var(--interactive-accent),0 0 4px 1px var(--interactive-accent)}}
+
+/* Hide only this library's internal data from the everyday file tree. */
+.nav-folder:has(> .nav-folder-title[data-path="_archive"]),
+.nav-folder:has(> .nav-folder-title[data-path="_trash"]),
+.nav-folder:has(> .nav-folder-title[data-path="_attachments"]),
+.nav-folder:has(> .nav-folder-title[data-path$="/_archive"]),
+.nav-folder:has(> .nav-folder-title[data-path$="/_trash"]),
+.nav-folder:has(> .nav-folder-title[data-path$="/_attachments"]){display:none;}
+
+/* Lock the reading viewport as well as the inner article. */
+.lb-pane-locked{overflow:hidden!important;overscroll-behavior:none;}
+.xhs-note .lb-note.lb-media-locked{height:var(--lb-reader-height,78vh);overflow:hidden;}
+.xhs-note .lb-media-locked .lb-main{height:100%!important;min-height:0!important;overflow:hidden!important;}
+.xhs-note .lb-media-locked .lb-scroll{flex:1;min-height:0;overflow:auto!important;overscroll-behavior:contain;}
+.xhs-note .lb-media-locked .lb-slide img,.xhs-note .lb-media-locked .lb-slide video{max-height:calc(var(--lb-reader-height,78vh) - 50px);}
+/* 0929 Owner：钉住时左栏图片下的批注输入框也要够得着——左栏自己能滚 */
+.xhs-note .lb-media-locked .lb-side{max-height:var(--lb-reader-height,78vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;}
+
+/* 语音评论（0926）：标签 + 站点自带转写 + 播放器，素净 */
+.xhs-note .lb-comment-audio { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.xhs-note .lb-comment-audio-label { font-size: 12px; color: var(--text-muted); }
+.xhs-note .lb-comment-asr { font-size: 13px; color: var(--text-normal); line-height: 1.55; }
+.xhs-note .lb-comment-audio audio { height: 32px; max-width: 280px; }
+
+/* 0926 Owner：固定按钮平时隐藏，鼠标移到图片/视频上才出现 */
+.xhs-note .lb-media-pin{opacity:0;transition:opacity .15s;}
+.xhs-note .lb-media:hover .lb-media-pin,.xhs-note .lb-media-pin:focus-visible{opacity:1;}
+/* 0926 Owner：图片滑动条不显示横向滚动条（用左右箭头/滚轮/←→翻页） */
+.xhs-note .lb-carousel{scrollbar-width:none;}
+.xhs-note .lb-carousel::-webkit-scrollbar{display:none;}
+
+/* 10-04 Owner：正文不要上下拖动的滚动条——右栏正文 / 评论（.lb-scroll）、钉住时左栏图片区（.lb-side）、整页阅读区都只藏滚动条外观，
+   滚轮 / 触摸 / 键盘照样能滚；不改任何尺寸和布局（两栏 grid、sticky、批注框位置都不动） */
+.markdown-preview-view.xhs-note,
+.markdown-source-view.xhs-note .cm-scroller,
+.xhs-note .lb-main,
+.xhs-note .lb-scroll,
+.xhs-note .lb-side,
+.xhs-note .lb-media-locked .lb-side { scrollbar-width: none; }
+.markdown-preview-view.xhs-note::-webkit-scrollbar,
+.markdown-source-view.xhs-note .cm-scroller::-webkit-scrollbar,
+.xhs-note .lb-main::-webkit-scrollbar,
+.xhs-note .lb-scroll::-webkit-scrollbar,
+.xhs-note .lb-side::-webkit-scrollbar { display: none; width: 0; height: 0; }
+
+/* 10-04 Owner：正文里的标签（#codex 那排）外面不要框，只留文字（颜色照旧）。
+   那圈灰框是插件 styles.css 里设置页「要 key / 必需」小标签的 .lb-tag 漏到笔记里来了（插件那边也已收窄到设置页）。 */
+.xhs-note .lb-tags .lb-tag {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  font-size: 0.92em;
+  line-height: 1.65;
+  color: var(--link-color);
+}
+
+/* 10-04 Owner：正文视频的控制条（播放 / 进度 / 音量 / 全屏）和下面那行倍速「1×」平时藏着，鼠标放到视频上才出现；
+   控制条的显隐由插件 media-nav.js 切 video 的 controls 属性（键盘 Tab 到视频上也会出现），这里只管倍速那一行：用透明度，不占位变化 */
+.xhs-note .lb-media:has(video) .lb-media-tools { opacity: 0; transition: opacity .15s; }
+.xhs-note .lb-media:has(video):hover .lb-media-tools,
+.xhs-note .lb-media:has(video):focus-within .lb-media-tools { opacity: 1; }
+@media (hover: none) { .xhs-note .lb-media:has(video) .lb-media-tools { opacity: 1; } }
+
+/* ── 批次 D · L3 笔记页（10-08）：只在末尾追加，已有规则一条不改；插件把同一份（note.css）注入 head ── */
+/* N8 / N14：「现在抓全部评论」入口——只在桌面插件开着时显示（note-actions 给 body 加 lb-actions-on），手机上 / 插件没开时不露点了没反应的字 */
+.xhs-note .lb-act { display: none; }
+body.lb-actions-on .xhs-note .lb-act { display: inline; margin-left: 8px; color: var(--text-muted); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font-size: .95em; }
+body.lb-actions-on .xhs-note .lb-act:hover { color: var(--interactive-accent); }
+/* N9：正文标签（原帖话题）点了回目录按 #标签 筛：悬停下划线，颜色不变、不加框 */
+body.lb-actions-on .xhs-note .lb-tags .lb-tag { cursor: pointer; }
+body.lb-actions-on .xhs-note .lb-tags .lb-tag:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* N17：Dataview（或它的 JS 查询）没开时不露批注 bootstrap 的源码，由页顶提示条说明原因 */
+.xhs-note pre.language-dataviewjs, .xhs-note pre:has(> code.language-dataviewjs) { display: none; }
+/* 1102：插件没开时 \`\`\`lb-page 批注块同样不露源码 */
+.xhs-note pre.language-lb-page, .xhs-note pre:has(> code.language-lb-page) { display: none; }
+/* N15：钉住时视频的倍速 / 循环行浮在视频左上角（仍只在悬停时出现），让出位置给批注框；视频本身不缩 */
+.xhs-note .lb-media-locked .lb-media:has(video) .lb-media-tools { position: absolute; left: 8px; top: 8px; z-index: 6; margin: 0; gap: 4px; padding: 0 6px; border-radius: 999px; background: rgb(0 0 0 / .45); }
+.xhs-note .lb-media-locked .lb-media:has(video) .lb-media-tools button { color: #fff; }
+/* F6：循环 / 连播和倍速同字号（不被上面 button:first-child / :last-child 的 18px 放大） */
+.xhs-note .lb-media-tools .lb-video-loop, .xhs-note .lb-media-tools .lb-video-playlist { font-size: 13px !important; }
+.xhs-note .lb-media-tools .lb-video-loop[aria-pressed="true"] { color: var(--text-normal); font-weight: 600; }
+/* 1101 作者「这个怎么跑下面去了，应该在视频左上角，播放时隐藏」：没钉住也一样——倍速 / 循环 / 全屏 / 连播浮在视频左上角（悬停才出）；
+   播放中收起，鼠标在画面上动才露 2 秒（media-nav 挂 .lb-playing / .lb-tools-awake；10-31 那条只写进了 note.css 副本，同步时丢了） */
+.xhs-note .lb-media:has(video) .lb-media-tools { position: absolute; left: 8px; top: 8px; z-index: 6; margin: 0; gap: 4px; padding: 0 6px; border-radius: 999px; background: rgb(0 0 0 / .45); }
+.xhs-note .lb-media:has(video) .lb-media-tools button { color: #fff; }
+.xhs-note .lb-media:has(video) .lb-media-tools .lb-video-loop[aria-pressed="true"], .xhs-note .lb-media:has(video) .lb-media-tools .lb-video-full[aria-pressed="true"] { color: #fff; }
+.xhs-note .lb-media.lb-playing:not(.lb-tools-awake) .lb-media-tools { opacity: 0 !important; pointer-events: none; }
+/* N10：划重点先乐观包上的那层（写上之前淡一点；没写上会退回） */
+.xhs-note mark.lb-mark-pending { opacity: .6; }
+/* N6：评论图预写的 width/height 只做占位（防跳），高度仍按比例由宽度算，不让 height 属性变成真高度 */
+.xhs-note .lb-comment-image { height: auto; }
+
+/* ── 1011 作者：打开一篇先露出原始 Markdown（属性块 + 带 link_brain 的 JSON、蓝色「Lb topbar」框、<!-- link-brain:content:start -->）再变正常页 ──
+   插件已让归档笔记直接以阅读视图打开（main.js previewOpenState）；这里是不靠 cssclasses 的第二道：cssclasses 要等 Obsidian
+   解析完这篇的属性才挂到视图上，早一两帧视图上还没有 .xhs-note，上面那些 .xhs-note 规则全不生效。只用归档笔记独有的东西认：
+   ①属性里有 link_brain 的属性块直接不显示；②顶栏 callout（lb-topbar 是我们自己的类型）不靠 .xhs-note 也去框、去标题；
+   ③视图里有带 data-lb-item 的 .lb-note、却还没挂上 .xhs-note 时整页先不露（visibility，占位不变），.xhs-note 一到立刻显示；
+      最多遮 1.2 秒（动画放行），哪怕 cssclasses 被删了也不会一直空白。 */
+.metadata-container:has(.metadata-property[data-property-key="link_brain"]) { display: none !important; }
+.callout[data-callout="lb-topbar"] { margin: 2px 0 16px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; mix-blend-mode: normal; font-size: 0.86em; }
+.callout[data-callout="lb-topbar"] .callout-title { display: none; }
+.callout[data-callout="lb-topbar"] .callout-content { padding: 0; }
+.callout[data-callout="lb-topbar"] p { margin: 0; }
+.callout[data-callout="lb-topbar"] a, .callout[data-callout="lb-topbar"] a.internal-link { color: var(--text-muted); text-decoration: none; }
+@keyframes lb-unveil { from { visibility: hidden; } to { visibility: visible; } }
+.markdown-preview-view:not(.xhs-note):has(> .markdown-preview-sizer > div > .lb-note[data-lb-item]) > .markdown-preview-sizer,
+.markdown-source-view:not(.xhs-note):has(.lb-note[data-lb-item]) .cm-sizer { animation: lb-unveil 0.01s linear 1.2s both; }
+
+/* 1023：图上角标「n / N」+ 图钉太重（深灰胶囊 + 白圆），改成同一套浅色半透明小胶囊，高度对齐、字号 12px 和正文辅助字一致 */
+.xhs-note .lb-counter{top:10px;right:44px;height:26px;padding:0 10px;display:flex;align-items:center;box-sizing:border-box;font-size:12px;font-variant-numeric:tabular-nums;letter-spacing:.02em;color:rgb(0 0 0 / .72);background:rgb(255 255 255 / .72);backdrop-filter:blur(6px);box-shadow:none;}
+.xhs-note .lb-media-pin{top:10px;right:10px;width:26px;height:26px;padding:5px;background:rgb(255 255 255 / .72);backdrop-filter:blur(6px);box-shadow:none;color:rgb(0 0 0 / .55);}
+.xhs-note .lb-media-pin svg{width:16px;height:16px;}
+.xhs-note .lb-media-pin[aria-pressed=true]{color:rgb(0 0 0 / .85);}
+.theme-dark .xhs-note .lb-counter,.theme-dark .xhs-note .lb-media-pin{background:rgb(0 0 0 / .42);color:rgb(255 255 255 / .85);}
+
+/* 1026 作者「你看它不是全屏」：视频「全屏」= 整块铺满屏幕；1219 改为全屏无黑边纯画面 + 鼠标下移（或按 Enter）浮出单层半透明弹幕控制底栏，闲置自动收起。
+   1220 加固：① 三重 .is-lb-fullscreen 特异度（0,5,0）压过阅读态 .lb-media-locked .lb-media:has(video) .lb-media-tools（0,4,1）与任何旧样式；
+   ② 用 left:16px + right:16px + margin:0 auto + fit-content 居中，彻底不用 translate(-50%)，根绝任何级联异常导致左半边移出视口 */
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen { position: relative; background: #000; display: flex; flex-direction: column; justify-content: center; width: 100vw; height: 100vh; max-width: none; margin: 0; padding: 0; border-radius: 0; overflow: hidden; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen.lb-fs-idle, .xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen.lb-fs-idle video { cursor: none; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-carousel { flex: 1 1 auto; min-height: 0; width: 100% !important; height: auto !important; max-height: none !important; border-radius: 0 !important; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-slide { height: 100% !important; max-height: none !important; display: flex; align-items: center; justify-content: center; background: #000; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-slide video, .xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-slide img { width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; object-fit: contain; border-radius: 0; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools { position: absolute !important; left: 16px !important; right: 16px !important; top: auto !important; bottom: 58px !important; margin: 0 auto !important; z-index: 10 !important; display: flex !important; align-items: center !important; justify-content: center !important; width: fit-content !important; max-width: calc(100% - 32px) !important; min-height: 44px; box-sizing: border-box !important; flex-wrap: nowrap; gap: 6px !important; padding: 6px 14px !important; border-radius: 999px !important; background: rgb(18 18 22 / .84) !important; backdrop-filter: blur(12px); border: 1px solid rgb(255 255 255 / .16) !important; box-shadow: 0 8px 28px rgb(0 0 0 / .48) !important; opacity: 0 !important; pointer-events: none !important; transform: translateY(8px) !important; transition: opacity .18s ease, transform .18s ease; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools:has(.lb-dm-fsbox) { width: min(780px, calc(100% - 32px)) !important; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen.lb-fs-dock-on .lb-media-tools { opacity: 1 !important; pointer-events: auto !important; transform: translateY(0) !important; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools > button { color: #fff !important; font-size: 13px !important; height: 30px; padding: 0 10px; border-radius: 999px; white-space: nowrap; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools > button:hover { background: rgb(255 255 255 / .14); }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools .lb-video-speed { order: 10; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools .lb-video-loop { order: 11; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools .lb-video-playlist { order: 12; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools .lb-video-full { order: 13; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools .lb-video-loop[aria-pressed="true"] { background: rgb(255 255 255 / .22); border-radius: 999px; }
+.xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-pin, .xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-side-resize { display: none !important; }
+@media (max-width: 680px) { .xhs-note .lb-media.is-lb-fullscreen.is-lb-fullscreen.is-lb-fullscreen .lb-media-tools { flex-wrap: wrap; border-radius: 18px !important; padding: 8px 12px !important; } }
+.xhs-note .lb-media-tools .lb-video-full { font-size: 13px !important; }
+.xhs-note .lb-media-tools .lb-video-full[aria-pressed="true"] { color: var(--text-normal); font-weight: 600; }
+.lb-fs-fallback { position: fixed !important; inset: 0 !important; z-index: var(--layer-modal, 50) !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; margin: 0 !important; }
+`;
   }
 });
 
@@ -5134,6 +5954,47 @@ var require_note_actions = __commonJS({
           this.plugin.registerDomEvent(D, "click", (e) => this.onClick(e));
           this.plugin.registerDomEvent(D, "keydown", (e) => this.onKey(e));
           this.plugin.registerDomEvent(D, "contextmenu", (e) => this.onContextMenu(e), true);
+          const onUp = (e) => {
+            if (e.button !== 0) return;
+            clearTimeout(this.offerTimer);
+            this.offerTimer = setTimeout(() => this.offerHighlight(e.target), 10);
+          };
+          const onDown = (e) => {
+            if (!(e.target && e.target.closest && e.target.closest(".lb-hl-pop"))) this.closeMarkPop();
+          };
+          this.plugin.registerDomEvent(D, "mouseup", onUp);
+          const w0 = this.app && this.app.workspace;
+          if (w0 && typeof w0.on === "function" && typeof this.plugin.registerEvent === "function") {
+            const pops = /* @__PURE__ */ new Set();
+            const drop = (doc) => {
+              pops.delete(doc);
+              try {
+                doc.removeEventListener("mouseup", onUp);
+                doc.removeEventListener("mousedown", onDown);
+              } catch {
+              }
+              clearTimeout(this.offerTimer);
+              if (this.markPopDoc === doc) this.closeMarkPop();
+            };
+            this.plugin.registerEvent(w0.on("window-open", (_w, win) => {
+              const doc = win && win.document;
+              if (!doc || pops.has(doc)) return;
+              pops.add(doc);
+              doc.addEventListener("mouseup", onUp);
+              doc.addEventListener("mousedown", onDown);
+            }));
+            this.plugin.registerEvent(w0.on("window-close", (_w, win) => {
+              const doc = win && win.document;
+              if (doc && pops.has(doc)) drop(doc);
+            }));
+            this.plugin.register?.(() => {
+              for (const doc of [...pops]) drop(doc);
+            });
+          }
+          this.plugin.register?.(() => {
+            clearTimeout(this.offerTimer);
+            this.closeMarkPop();
+          });
         }
         const ws = this.app && this.app.workspace;
         if (ws && typeof ws.on === "function" && typeof this.plugin.registerEvent === "function") {
@@ -5377,6 +6238,8 @@ var require_note_actions = __commonJS({
       // ── N17 ──
       // 1102：批注块由插件自己画（```lb-page），不再要 Dataview；只有这篇还是旧的 dataviewjs 批注块、Dataview 又不可用时提示一次刷新目录
       onFileOpen(file) {
+        clearTimeout(this.offerTimer);
+        this.closeMarkPop();
         if (!this.itemIdOf(file)) return;
         try {
           const r = typeof this.plugin.legacyPageHint === "function" ? this.plugin.legacyPageHint(file) : null;
@@ -5388,8 +6251,8 @@ var require_note_actions = __commonJS({
       }
       // ── N10 划重点 ──
       // 选区（在某篇归档笔记阅读视图的 .lb-scroll 里）→ {scroll, leaf, file, itemId, range, phrases:[{text, node, start, end}], mark}
-      selectionContext(target = null) {
-        const D = this.doc();
+      selectionContext(target = null, doc = null) {
+        const D = doc || this.doc();
         if (!D) return null;
         const sel = typeof D.getSelection === "function" ? D.getSelection() : typeof window !== "undefined" && window.getSelection ? window.getSelection() : null;
         const range = sel && sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
@@ -5444,6 +6307,61 @@ var require_note_actions = __commonJS({
         }
         menu.showAtMouseEvent(e);
       }
+      offerHighlight(target) {
+        const D = target && target.ownerDocument || this.doc();
+        if (!D || !D.body || target && target.closest && target.closest(".lb-hl-pop")) return null;
+        const sel = D.defaultView && D.defaultView.getSelection ? D.defaultView.getSelection() : null;
+        if (!sel || sel.isCollapsed || !String(sel).trim()) return null;
+        const ctx = this.selectionContext(null, D);
+        if (!ctx || !ctx.phrases.length) return null;
+        this.closeMarkPop();
+        const pop = D.createElement("div");
+        pop.className = "lb-hl-pop";
+        pop.setAttribute("role", "toolbar");
+        pop.setAttribute("aria-label", "选中的文字");
+        const add = (text, run) => {
+          const b = D.createElement("button");
+          b.type = "button";
+          b.className = "lb-hl-act";
+          b.textContent = text;
+          b.onmousedown = (ev) => ev.preventDefault?.();
+          b.onclick = (ev) => {
+            ev.stopPropagation?.();
+            this.closeMarkPop();
+            run();
+          };
+          pop.appendChild(b);
+        };
+        add("划重点", () => {
+          if (!ctx.leaf || !ctx.leaf.view || ctx.leaf.view.file === ctx.file) this.highlight(ctx);
+        });
+        add("复制", () => {
+          try {
+            navigator.clipboard.writeText(String(ctx.range.toString()));
+          } catch {
+          }
+        });
+        D.body.appendChild(pop);
+        try {
+          const r = ctx.range.getBoundingClientRect(), w = pop.offsetWidth || 120, h = pop.offsetHeight || 32;
+          pop.style.left = Math.max(8, Math.min(D.defaultView.innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + "px";
+          pop.style.top = (r.top - h - 8 > 8 ? r.top - h - 8 : r.bottom + 8) + "px";
+        } catch {
+        }
+        this.markPop = pop;
+        this.markPopDoc = D;
+        this.markPopKey = (ev) => {
+          if (ev && ev.key === "Escape") {
+            ev.stopPropagation?.();
+            this.closeMarkPop();
+          }
+        };
+        try {
+          D.addEventListener("keydown", this.markPopKey, true);
+        } catch {
+        }
+        return pop;
+      }
       // 点一下已划的重点：贴着它出一个小条（五个色点 + 取消），点别处 / Esc 关
       openMarkPop(ctx) {
         const D = this.doc();
@@ -5495,7 +6413,8 @@ var require_note_actions = __commonJS({
         return pop;
       }
       closeMarkPop() {
-        const D = this.doc();
+        const D = this.markPopDoc || this.doc();
+        this.markPopDoc = null;
         try {
           this.markPop && this.markPop.remove();
         } catch {
@@ -8666,6 +9585,10 @@ var require_onboarding_ui = __commonJS({
         plugin.settings.collectionFolder = n.folder;
         await plugin.saveSettings();
         await plugin.locateCollection();
+        try {
+          await plugin.homeUI?.()?.checkLibrary?.();
+        } catch {
+        }
         let extra = "";
         if (["command", "managed"].includes(plugin.currentBackend().mode)) {
           try {
@@ -9122,12 +10045,22 @@ var require_settings_v6 = __commonJS({
           if (!PROV[id]) continue;
           const quota = String(k.code || "").endsWith("QUOTA_EXCEEDED");
           const caps = Array.isArray(k.caps) ? k.caps : [];
-          out.push({ id, name: PROV[id], quota, caps, text: `${PROV[id]} ${quota ? "额度用完或余额不足" : "key 用不了"}` + (caps.length ? `（${[...new Set(caps.map((c) => CAP_NAME[c] || c))].join("、")}）` : "") });
+          out.push({ id, name: PROV[id], quota, caps, entry: k.entry, text: `${PROV[id]} ${quota ? "额度用完或余额不足" : "key 用不了"}` + (caps.length ? `（${[...new Set(caps.map((c) => CAP_NAME[c] || c))].join("、")}）` : "") });
         }
         return out;
       }
       const blank = (v) => !String(v || "").trim();
       const hasKeyRef = (cfg) => !!(cfg && (cfg.apiKey || cfg.keyFile || cfg.apiKeyEnv || cfg.keyPool));
+      const trimUrl = (v) => String(v || "").trim().replace(/\/+$/, "");
+      function fillModels(endpoints, key) {
+        const want = new Set((endpoints || []).map(trimUrl).filter(Boolean)), names = [];
+        for (const m of S().models || []) {
+          if (!m || m.mode !== "http" || !want.has(trimUrl(m.endpoint)) || hasKeyRef(m)) continue;
+          m.apiKey = key;
+          names.push(`问收藏下拉「${m.name}」`);
+        }
+        return names;
+      }
       async function detectKey(key) {
         const r = await plugin.runPy(["-m", "link_brain", "keys", "detect"], { input: key + "\n", label: "认 key", timeoutMs: 4e4, okCodes: [0, 1], fallback: "没认出来" });
         return r && r.json;
@@ -9161,7 +10094,7 @@ var require_settings_v6 = __commonJS({
           return null;
         }
         const s = S();
-        const before = JSON.parse(JSON.stringify(Object.fromEntries(Object.keys(j.fills || {}).map((k) => [k, s[k]]))));
+        const before = JSON.parse(JSON.stringify(Object.fromEntries([...Object.keys(j.fills || {}), "models"].map((k) => [k, s[k]]))));
         const filled = [];
         const NAMES = { textAI: "问收藏", summaryAI: "概要", visionAI: "识图", embedAI: "按意思搜" };
         for (const [cap, sugg] of Object.entries(j.fills || {})) {
@@ -9178,6 +10111,7 @@ var require_settings_v6 = __commonJS({
             filled.push(NAMES[cap] || cap);
           }
         }
+        filled.push(...fillModels(Object.values(j.fills || {}).map((f) => f && f.endpoint), key));
         if (!filled.length) {
           plugin.notify(`认出是 ${j.name}：对应的几项都已经配好了，没改`, { ms: 8e3 });
           return j;
@@ -9190,7 +10124,7 @@ var require_settings_v6 = __commonJS({
           if (h && s.visionAI && !blank(s.visionAI.endpoint) && filled.includes("识图")) await h.setFeature("ai_vision", true).catch(() => {
           });
         } catch (e) {
-          for (const k of Object.keys(j.fills || {})) {
+          for (const k of Object.keys(before)) {
             if (before[k] === void 0) delete s[k];
             else s[k] = before[k];
           }
@@ -9214,7 +10148,7 @@ var require_settings_v6 = __commonJS({
         }
         return out;
       }
-      async function replaceKey(provider, raw, caps, slots) {
+      async function replaceKey(provider, raw, caps, slots, endpoints = [], entry = null) {
         const key = String(raw || "").trim();
         if (!key) {
           plugin.notify("先粘贴一把 key");
@@ -9225,13 +10159,25 @@ var require_settings_v6 = __commonJS({
           plugin.notify("后台程序是旧版，认不出哪几格在用这家：先更新后台程序，或在下面选那一项自己填 key", { kind: "warn", ms: 1e4 });
           return null;
         }
-        const targets = slotsFor(slots, caps);
+        const targets = entry ? (s.models || []).filter((m) => m.name === entry && m.mode === "http" && endpoints.some((e) => trimUrl(e) === trimUrl(m.endpoint))) : slotsFor(slots, caps);
+        if (entry && targets.length !== 1) {
+          plugin.notify("报错的模型已变更，请在问收藏里重新测试后再替换。", { kind: "warn" });
+          return null;
+        }
         if (!targets.length) {
           plugin.notify(`认出是 ${PROV[provider] || provider}，但没找到哪一项在用它的接口：在下面选那一项，自己填 key`, { kind: "warn", ms: 1e4 });
           return null;
         }
-        const snap = JSON.parse(JSON.stringify({ textAI: s.textAI, summaryAI: s.summaryAI, visionAI: s.visionAI, embedAI: s.embedAI, asrAI: s.asrAI }));
+        const snap = JSON.parse(JSON.stringify({ textAI: s.textAI, summaryAI: s.summaryAI, visionAI: s.visionAI, embedAI: s.embedAI, asrAI: s.asrAI, models: s.models }));
         for (const slot of targets) slot.apiKey = key;
+        const inList = entry ? [`问收藏下拉「${entry}」`] : [];
+        if (!entry && caps?.includes("textAI") && s.textAI?.mode === "cli") {
+          const matches = (s.models || []).filter((m) => m.mode === "http" && endpoints.some((e) => trimUrl(e) === trimUrl(m.endpoint)));
+          if (matches.length === 1) {
+            matches[0].apiKey = key;
+            inList.push(`问收藏下拉「${matches[0].name}」`);
+          }
+        }
         try {
           await plugin.saveSettings();
         } catch (e) {
@@ -9243,8 +10189,11 @@ var require_settings_v6 = __commonJS({
           return null;
         }
         delete cache.usage;
-        const used = [...new Set((caps || []).map((c) => CAP_NAME[c] || c))];
-        plugin.notify(`已换上新的 ${PROV[provider] || provider} key${used.length ? "：用在 " + used.join("、") : ""}（下一次调用就用它；原来的 key 文件 / 环境变量没删）`, { kind: "ok", ms: 1e4 });
+        const used = entry ? [] : [...new Set((caps || []).map((c) => CAP_NAME[c] || c))];
+        const where = [...used, ...inList];
+        const pooled = targets.some((slot) => slot.keyPool);
+        const detail = pooled ? "仍设置了密钥池，概要或识图可能继续使用池中的密钥" : "原来的 key 文件和环境变量已保留";
+        plugin.notify(`已换上新的 ${PROV[provider] || provider} key${where.length ? "：用在 " + where.join("、") : ""}（${detail}）`, { kind: pooled ? "warn" : "ok", ms: 1e4 });
         return { provider, slots: targets.length };
       }
       async function pasteKey(raw) {
@@ -9260,11 +10209,11 @@ var require_settings_v6 = __commonJS({
         }
         let usage = null;
         try {
-          usage = await loadUsage();
+          usage = await loadUsage(true);
         } catch {
         }
         const bad = keyTrouble(usage).find((k) => k.id === j.provider);
-        if (bad) return replaceKey(j.provider, key, bad.caps, j.slots);
+        if (bad) return replaceKey(j.provider, key, bad.caps, j.slots, Object.values(j.fills || {}).map((f) => f && f.endpoint), bad.entry);
         return addKey(key, { detected: j });
       }
       function keyBox(parent, tab, { onDone = null } = {}) {
@@ -10305,12 +11254,19 @@ var require_settings_v6 = __commonJS({
         more(g, tab, "extras", (b) => {
           b.createEl("p", { cls: "lb-more-lead", text: "这些功能默认关着。打开后对应的入口会出现；关掉只是收起入口，已有的页面和数据都还在。" });
           for (const [key, name, desc] of plugin.featureList?.() || []) {
+            let reverting = false;
             row(b, tab, name, desc, { section: "feature-" + key }).addToggle((t) => t.setValue(!!plugin.featureOn?.(key)).onChange(async (on) => {
+              if (reverting) return;
               try {
                 await plugin.setFeature(key, on);
                 plugin.notify(`${name}已${on ? "打开" : "收起"}：重新打开设置页 / 目录页后生效`, { kind: "ok" });
               } catch (e) {
-                t.setValue(!on);
+                reverting = true;
+                try {
+                  t.setValue(!on);
+                } finally {
+                  reverting = false;
+                }
                 plugin.notify("没保存上，开关已拨回原来的位置：" + errText(e), { kind: "error" });
               }
             }));
@@ -10351,8 +11307,18 @@ var require_settings_v6 = __commonJS({
       const textOn = () => !gated("ai_text");
       const askValue = () => textOn() ? S().activeModel || "" : "off";
       const summaryValue = () => {
-        const m = (S().summaryAI || {}).mode;
-        return !textOn() || m === "off" ? "off" : !m || m === "inherit" ? "inherit" : "custom";
+        const cfg = S().summaryAI || {};
+        if (!textOn() || cfg.mode === "off") return "off";
+        if (cfg.mode && cfg.mode !== "inherit") return "custom";
+        const host = (url) => {
+          try {
+            return new URL(url).hostname.toLowerCase().replace(/^www[.]/, "");
+          } catch {
+            return "";
+          }
+        };
+        const own = host(cfg.endpoint);
+        return own && own !== host(S().textAI?.endpoint) ? "custom" : "inherit";
       };
       const embedValue = () => textOn() && (!S().embedAI || S().embedAI.mode !== "off");
       const RUNTIME = ["setup", "ocr", "asrAI", "textAI", "summaryAI", "visionAI", "voice", "embedAI", "activeModel"];
@@ -10446,12 +11412,24 @@ var require_settings_v6 = __commonJS({
             return;
           }
           if (v === "inherit") {
+            const mode = cfg.mode === "off" ? cfg.prevMode : cfg.mode;
+            if (mode !== "inherit" || cfg.endpoint || cfg.model) {
+              cfg.prevOwn = { mode: mode === "cli" ? "cli" : "http" };
+              for (const k of ["endpoint", "apiKey", "keyFile", "keyField", "apiKeyEnv", "keyPool", "model", "command", "preset"]) {
+                if (k in cfg) {
+                  cfg.prevOwn[k] = cfg[k];
+                  delete cfg[k];
+                }
+              }
+            }
             cfg.mode = "inherit";
-            delete cfg.prevMode;
           } else {
-            cfg.mode = ["http", "cli"].includes(cfg.prevMode) ? cfg.prevMode : ["http", "cli"].includes(cfg.mode) ? cfg.mode : "http";
-            delete cfg.prevMode;
+            if (cfg.prevOwn) {
+              Object.assign(cfg, cfg.prevOwn);
+              delete cfg.prevOwn;
+            } else cfg.mode = [cfg.prevMode, cfg.mode].find((m) => ["http", "cli"].includes(m)) || "http";
           }
+          delete cfg.prevMode;
           await plugin.saveSettings();
           await ensureText();
         });
@@ -11378,7 +12356,7 @@ var require_settings_v6 = __commonJS({
           const toRepair = top.createEl("button", { cls: "lb-link lb-lazy-repair", text: "问题与状态 → 06 修复" });
           toRepair.onclick = () => focusSection(tab, "repair-state");
           safe(tab, lazy, "懒人安装的选项", () => lazyChoices(lazy, tab, h0));
-          safe(tab, lazy, "懒人安装", () => tab.stops.push(h0.renderRun(lazy, tab, { brief: true, onDetails: () => focusSection(tab, "repair-state") })));
+          safe(tab, lazy, "懒人安装", () => tab.stops.push(h0.renderRun(lazy, tab, { brief: true, onDetails: () => focusSection(tab, "repair-state"), onLogin: () => focusSection(tab, "account-xhs") })));
         }
         const groups = {};
         for (const [id, n, title] of GROUPS) {
@@ -12524,7 +13502,7 @@ var require_home_ui = __commonJS({
     var STATUS_TEXT = { ready: "已装好", missing: "还没装", partial: "没装全", failed: "没装上", unknown: "没查出来", needs_key: "要填密钥" };
     var STAGE_MARK = { running: "⟳", ok: "✓", skipped: "–", failed: "✗", waiting: "…", partial: "◐" };
     var AI_CAP = { ai_text: "textAI", ai_vision: "visionAI" };
-    var FIRST_RUN_PROMPT = "Link Brain 还没装好：在设置页「懒人安装」看一眼选项，点「一键装好 / 跑完」开始安装并同步。";
+    var FIRST_RUN_PROMPT = "Link Brain 还差一步：装读取和认字组件，约 1 分钟。";
     var FEATURE_TEXT2 = {
       core: { name: "程序本体", short: "程序", desc: "同步、浏览、关键词搜索" },
       reader: { name: "读取组件", short: "读取组件", desc: "读小红书收藏、评论、附件用" },
@@ -12871,7 +13849,63 @@ var require_home_ui = __commonJS({
           }
         }
       };
-      async function runAll({ quiet = false } = {}) {
+      async function checkLibrary() {
+        const at = libraryKey();
+        let ok = false;
+        try {
+          ok = !!await plugin.app.vault.adapter.exists(arcPath("catalog-data.json"));
+        } catch {
+          ok = false;
+        }
+        if (at !== libraryKey()) return checkLibrary();
+        const was = S().library;
+        S().library = { at, ok };
+        if (!was || was.at !== at || was.ok !== ok) repaint();
+        return ok;
+      }
+      const libraryKey = () => `${plugin.vaultDir || ""}|${arcPath("catalog-data.json")}`;
+      const libraryReady = () => {
+        const l = S().library;
+        return !!(l && l.at === libraryKey() && l.ok);
+      };
+      const runFailed = (run) => !!(run && run.result && (!run.result.ok && resultKind(run.result.code) !== "account" || ["catalog_first", "install", "catalog"].some((id) => run.stages && run.stages[id] && run.stages[id].state === "failed")));
+      const stepFailedText = (run) => {
+        const bad = ["catalog_first", "install", "catalog"].map((id) => run.stages && run.stages[id]).find((s) => s && s.state === "failed");
+        return bad ? `「${bad.label || "安装"}」这一步没做成` : "";
+      };
+      async function afterRun() {
+        await checkLibrary();
+        if (!runFailed(S().run)) showCatalogOnce().catch(() => {
+        });
+      }
+      async function showCatalogOnce() {
+        if (!setup().newcomer || setup().catalogShown === libraryKey() || !await checkLibrary()) return;
+        const ready = () => (plugin.app.vault.getMarkdownFiles?.() || []).some((f) => plugin.app.metadataCache?.getFileCache?.(f)?.frontmatter?.["lb-page"] === "catalog");
+        for (let i = 0; i < 60 && !ready(); i++) await new Promise((r) => setTimeout(r, 500));
+        if (!ready()) return;
+        try {
+          if (await plugin.openLibraryPage?.("catalog")) {
+            setup().catalogShown = libraryKey();
+            save();
+          }
+        } catch (e) {
+          console.error("[lb] 目录页没打开", e);
+        }
+      }
+      async function runAll(opts = {}) {
+        const st = S();
+        if (st.starting) {
+          if (plugin.running) plugin.notify(plugin.busyText(), { kind: "warn" });
+          return null;
+        }
+        st.starting = true;
+        try {
+          return await runAllOnce(opts);
+        } finally {
+          st.starting = false;
+        }
+      }
+      async function runAllOnce({ quiet = false } = {}) {
         const st = S();
         if (plugin.running) {
           plugin.notify(plugin.busyText(), { kind: "warn" });
@@ -12882,6 +13916,7 @@ var require_home_ui = __commonJS({
           return null;
         }
         if (backendMissing()) {
+          st.run = null;
           const got = await installBackend({ quiet });
           if (!got || !got.ok) return got;
         }
@@ -12952,6 +13987,7 @@ ${String(r.all || r.err || "").trim()}`);
         st.run.state = "done";
         repaint();
         const res = st.run.result;
+        await afterRun();
         const goCatalog = () => {
           try {
             plugin.app.setting?.close?.();
@@ -12962,7 +13998,7 @@ ${String(r.all || r.err || "").trim()}`);
         if (!quiet) {
           const kind = resultKind(res.code);
           const actions = kind === "account" ? [{ label: "去扫码 / 验证", run: () => plugin.openSetupPage?.("status") }] : kind === "reader" ? [{ label: "重试", run: () => runAll() }] : res.noResult ? [{ label: "打开日志", run: () => plugin.openActionLog?.() }] : res.ok && res.synced ? [{ label: "去看收藏", run: goCatalog }] : null;
-          plugin.notify(res.message || (res.ok ? "都跑完了" : "没跑完"), { kind: res.ok ? "ok" : kind ? "warn" : "error", ms: kind && !res.ok ? 0 : void 0, actions });
+          if (!(res.ok && setup().newcomer)) plugin.notify(res.message || (res.ok ? "都跑完了" : "没跑完"), { kind: res.ok ? "ok" : kind ? "warn" : "error", ms: kind && !res.ok ? 0 : void 0, actions });
         }
         loadPlan(true).catch(() => {
         });
@@ -13044,7 +14080,7 @@ ${String(r.all || r.err || "").trim()}`);
           }
           const state = await readRunState();
           const next = runFromState(state, state ? alive(state.pid) : false);
-          if (!next) return;
+          if (!next || st.run !== run) return;
           next.resumed = true;
           st.run = next;
           plugin.taskChanged?.();
@@ -13052,6 +14088,7 @@ ${String(r.all || r.err || "").trim()}`);
             stop();
             await dropLegacySyncAfterRun();
             const res = next.result;
+            await afterRun();
             plugin.notify(res.message || (res.ok ? "都跑完了" : "没跑完"), {
               kind: res.ok ? "ok" : res.interrupted ? "warn" : "error",
               actions: res.interrupted ? [{ label: "再跑一次", run: () => runAll() }] : null
@@ -13135,6 +14172,17 @@ ${String(r.all || r.err || "").trim()}`);
         if (resumedRunning()) return "resumed";
         if (s.asrPending && !(S().asrRun && S().asrRun.state === "running")) installAsr();
         if (s.firstRunAt) {
+          const halfway = s.newcomer && (!await checkLibrary() || runFailed(S().run));
+          if (s.newcomer && !halfway) showCatalogOnce().catch(() => {
+          });
+          if (halfway) plugin.notify("上次安装还没做完", {
+            kind: "warn",
+            ms: 0,
+            actions: [{ label: "继续安装", run: () => {
+              plugin.openSetupPage?.();
+              runAll().catch((e) => console.error("[lb] 接着装没跑起来", e));
+            } }]
+          });
           await dropLegacySyncAfterRun();
           return "done-before";
         }
@@ -13152,6 +14200,7 @@ ${String(r.all || r.err || "").trim()}`);
         const ps = plugin.settings;
         if (!(Array.isArray(ps.catalogCats) && ps.catalogCats.length) && !ps.catalogCatsPreset) ps.catalogCatsPreset = "builtin";
         if (!Array.isArray(s.selected)) s.selected = [...LIGHT];
+        s.newcomer = true;
         await save();
         const alreadyOnTab = !!(plugin.app?.setting?.activeTab && plugin.app.setting.activeTab === plugin.settingTab);
         try {
@@ -13159,7 +14208,7 @@ ${String(r.all || r.err || "").trim()}`);
         } catch (e) {
           console.error("[lb] 设置页没打开", e);
         }
-        plugin.notify(FIRST_RUN_PROMPT, { ms: 2e4, actions: [{ label: "一键装好 / 跑完", run: () => runAll().catch((e) => console.error("[lb] 首次跑没跑完", e)) }] });
+        if (!alreadyOnTab) plugin.notify(FIRST_RUN_PROMPT, { ms: 2e4, actions: [{ label: "继续安装", run: () => runAll().catch((e) => console.error("[lb] 首次跑没跑完", e)) }] });
         return "prompted";
       }
       function linkButton(row, text, onClick, title = "") {
@@ -13327,33 +14376,63 @@ ${String(r.all || r.err || "").trim()}`);
           }
         };
       }
-      function renderRun(c, tab, { brief = false, onDetails = null } = {}) {
+      const loggedIn = () => !!(plugin.accountCache && plugin.loginOk?.(plugin.accountCache.row)) || ["ready", "syncing"].includes(plugin.accountState?.xhs || plugin.accountState?.xiaohongshu);
+      function installSteps() {
+        const st = S(), run = st.run, busy = !!(run && run.state === "running");
+        const base = !backendMissing() && !(st.backendRun && st.backendRun.state === "running");
+        const need = comps().filter((x) => !["asr", "capslock"].includes(x.id) && (REQUIRED_FALLBACK.includes(x.id) || selected().includes(x.id)));
+        const inst = run && run.stages && run.stages.install;
+        const have = need.length ? need.every((x) => x.status === "ready") : !!(inst && inst.state === "ok");
+        const parts = base && !busy && !runFailed(run) && libraryReady() && have;
+        return { base, parts, have, login: loggedIn(), busy };
+      }
+      function renderRun(c, tab, { brief = false, onDetails = null, onLogin = null } = {}) {
         const runBox = c.createDiv({ cls: "lb-run", attr: { "data-section": "run" } });
         let alive2 = true;
         const paintRun = () => {
           if (!alive2) return;
           runBox.empty();
           const st = S(), run = st.run;
+          if (st.library && st.library.at !== libraryKey()) checkLibrary().catch(() => {
+          });
           const acts = runBox.createDiv({ cls: "lb-run-actions" });
           const busy = !!(run && run.state === "running");
           const br = st.backendRun, installing = !!(br && br.state === "running");
           const missing = backendMissing();
+          const step = installSteps();
+          const guided = brief && (missing || installing || !!setup().newcomer) && !(step.parts && step.login);
+          if (guided) {
+            const bar = runBox.createDiv({ cls: "lb-steps3" });
+            runBox.insertBefore?.(bar, acts);
+            const now = !step.base ? 0 : !step.parts ? 1 : 2;
+            [["基础程序", step.base], ["读取和认字组件", step.parts], ["登录小红书", step.login]].forEach(([name, ok], i) => {
+              const el = bar.createSpan({ cls: "lb-step3" + (ok ? " is-ok" : i === now ? " is-now" : "") });
+              el.createEl("b", { text: ok ? "✓" : String(i + 1) });
+              el.createSpan({ text: name });
+            });
+          }
+          if (guided && step.base && step.parts && !step.login && !busy) {
+            const go = acts.createEl("button", { cls: "lb-run-go lb-run-login mod-cta", text: "去登录小红书" });
+            go.onclick = () => onLogin?.();
+            acts.createEl("span", { cls: "setting-item-description", text: "装好了。用手机小红书扫码登录，登录后就能同步收藏。" });
+            return;
+          }
           if (busy && run.resumed) acts.createEl("span", { cls: "setting-item-description", text: "上次关 Obsidian 前启动的安装还在后台跑，进度照文件续画" });
           else if (busy) acts.createEl("button", { cls: "lb-run-stop", text: "停止（做了的都留着）" }).onclick = () => stopRun();
           else if (missing || installing) {
-            const go = acts.createEl("button", { cls: "lb-run-go lb-run-install mod-cta", text: installing ? "正在装后端…" : "一键装好" });
+            const go = acts.createEl("button", { cls: "lb-run-go lb-run-install mod-cta", text: installing ? "正在安装…" : "开始安装" });
             go.disabled = installing;
-            go.onclick = () => installBackend();
-            acts.createEl("span", { cls: "setting-item-description", text: installing ? "正在下载并安装后端程序（uv · Python 3.12 · link-brain），进度在下面。" : "这台电脑还没有后端程序：点一下自动装到 ~/.link-brain（没有 Python 也行，约 100 MB）。装好后这里变成「一键装好 / 跑完」。" });
+            go.onclick = () => runAll();
+            acts.createEl("span", { cls: "setting-item-description", text: installing ? "通常 2 分钟左右，看网速。装好约占 600 MB。" : "自动装好需要的程序，约占 750 MB，不用管理员权限。" });
           } else {
             const again = !!(run && run.result && run.result.interrupted);
-            const go = acts.createEl("button", { cls: "lb-run-go mod-cta", text: again ? "再跑一次" : "一键装好 / 跑完" });
+            const go = acts.createEl("button", { cls: "lb-run-go mod-cta", text: again ? guided ? "继续安装" : "再跑一次" : guided ? "继续安装" : "一键装好 / 跑完" });
             const why = plugin.running ? plugin.busyText() : st.planError ? "读不到这台电脑装了什么（电脑正忙或刚装完）" : !st.plan ? "正在看这台电脑装了什么…" : "";
             go.disabled = !!why;
             go.onclick = () => runAll();
             acts.createEl("span", {
               cls: "setting-item-description" + (why ? " lb-why" : ""),
-              text: why || (brief ? "装好上面勾的，再把同步、认字、整理目录一口气跑完。" : "装好打开的功能，再把同步小红书收藏、认图片里的字、概要、整理目录一口气跑完（没开 AI 就只跑免费的部分）。B 站视频占地方，不在这里下：到「收藏与同步 → B 站」手动同步。")
+              text: why || (guided ? step.have ? "程序都在，还要给这个库建好目录，几秒钟。" : "还差读取和认字组件，约 150 MB，通常 1 分钟左右。没登录也能先装。" : brief ? "装好上面勾的，再把同步、认字、整理目录一口气跑完。" : "装好打开的功能，再把同步小红书收藏、认图片里的字、概要、整理目录一口气跑完（没开 AI 就只跑免费的部分）。B 站视频占地方，不在这里下：到「收藏与同步 → B 站」手动同步。")
             });
             if (st.planError && !plugin.running) {
               const retryBtn = acts.createEl("button", { cls: "lb-link", text: "重试" });
@@ -13380,7 +14459,7 @@ ${String(r.all || r.err || "").trim()}`);
               const fill = bar.createDiv({ cls: "lb-bar-fill" });
               if (pv && pv.pct != null) fill.style.width = pv.pct + "%";
             }
-            if (br.result) runBox.createDiv({ cls: "lb-run-result" + (br.result.ok ? " is-done" : " is-failed"), text: br.result.message || "" });
+            if (br.result && !(guided && br.result.ok)) runBox.createDiv({ cls: "lb-run-result" + (br.result.ok ? " is-done" : " is-failed"), text: br.result.message || "" });
           }
           if (!run) return;
           if (busy) {
@@ -13421,7 +14500,7 @@ ${String(r.all || r.err || "").trim()}`);
             plugin.openLibraryPage?.("catalog");
           };
           if (brief && run.result) {
-            const line = runBox.createDiv({ cls: "lb-run-result" + (run.result.ok ? " is-done" : " is-failed"), text: briefResult(run.result) });
+            const line = runBox.createDiv({ cls: "lb-run-result" + (run.result.ok ? " is-done" : " is-failed"), text: stepFailedText(run) || briefResult(run.result) });
             if (!run.result.ok && onDetails) line.createEl("button", { cls: "lb-link", text: "详情在「06 修复」" }).onclick = () => onDetails();
             else if (run.result.ok && run.result.synced) line.createEl("button", { cls: "lb-link", text: "去看收藏 →" }).onclick = goCatalog;
           } else if (run.result && run.result.noResult) failBox(runBox, "一键装好 / 跑完", { message: run.result.detail || "" }, () => runAll()).createEl("button", { cls: "lb-link", text: "打开日志" }).onclick = () => plugin.openActionLog?.();
@@ -13432,6 +14511,8 @@ ${String(r.all || r.err || "").trim()}`);
         };
         painters.add(paintRun);
         paintRun();
+        checkLibrary().catch(() => {
+        });
         if (!S().plan && !backendMissing()) loadPlan().catch(() => {
         });
         if (!S().run && !backendMissing()) resumeRun().catch((e) => console.error("[lb] 上次的安装进度没读到", e));
@@ -13723,6 +14804,7 @@ ${String(r.all || r.err || "").trim()}`);
         installAsr,
         onRepaint,
         resumedRunning,
+        checkLibrary,
         _internals: { repaint, withDeps, withoutDependents, toggleSelection, initialSelection, totals, fmtMB, yuan, priceText, progressView, applyRunEvent, fillLine, fillPausedUntil, resultKind, runFromState, briefResult }
       };
     };
@@ -15302,7 +16384,7 @@ var require_hidden_media = __commonJS({
   "obsidian-plugins/link-brain-actions/hidden-media.js"(exports2, module2) {
     "use strict";
     var archiveLayout = require_archive_layout();
-    var MEDIA_SELECTOR = "img, video, audio, source";
+    var MEDIA_SELECTOR = "img, video, audio, source, .internal-embed[src]";
     var MEDIA_ATTRS = ["src", "poster"];
     var SKIP_PROTO_RE = /^(?:https?:|data:|blob:|capacitor:)/i;
     var OBSIDIAN_APP_RE = /^app:\/\/obsidian\.md\/(.+)$/i;
@@ -15362,6 +16444,19 @@ var require_hidden_media = __commonJS({
       const videosToReload = /* @__PURE__ */ new Set();
       for (const node of nodes) {
         if (!node || typeof node.getAttribute !== "function") continue;
+        if (node.classList?.contains("internal-embed")) {
+          const [path2, size] = (node.getAttribute("src") || "").split("|");
+          const rel = normalizePosix(path2);
+          if (!rel || !/(^|\/)\._archive\/.+\/raw\/v\d+\/assets\/[^/]+\.(webp|png|jpe?g|gif)$/i.test(rel)) continue;
+          const img = node.ownerDocument.createElement("img");
+          img.setAttribute("src", adapter.getResourcePath(rel));
+          const width = node.getAttribute("width") || size || node.getAttribute("alt");
+          if (/^\d+$/.test(width)) img.setAttribute("width", width);
+          node.parentNode.insertBefore(img, node);
+          node.remove();
+          changed++;
+          continue;
+        }
         for (const key of MEDIA_ATTRS) {
           const val = node.getAttribute(key);
           if (!val) continue;
@@ -15406,7 +16501,7 @@ var require_hidden_media = __commonJS({
     function nodeHasCandidateMedia(n) {
       if (!n || n.nodeType !== 1) return false;
       const tag = String(n.tagName || "").toUpperCase();
-      if (tag === "IMG" || tag === "VIDEO" || tag === "AUDIO" || tag === "SOURCE") {
+      if (n.classList?.contains("internal-embed") || tag === "IMG" || tag === "VIDEO" || tag === "AUDIO" || tag === "SOURCE") {
         return MEDIA_ATTRS.some((k) => attrNeedsCheck(n.getAttribute && n.getAttribute(k)));
       }
       if (typeof n.querySelectorAll === "function") {
@@ -15760,6 +16855,15 @@ var require_agent_view = __commonJS({
     var hiddenMedia = require_hidden_media();
     var VIEW_TYPE = "link-brain-agent-view";
     var AGENT_SUFFIX_RE = /\/derived\/agent\.md$/i;
+    var svg = (d) => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+    var COPY_ICONS = {
+      file: svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zm0 0v5h5M8.5 17v-4.5l2 2.3 2-2.3V17m3-4.5V17m-1.3-1.3 1.3 1.3 1.3-1.3"/>'),
+      text: svg('<path d="M5 7V5h14v2M12 5v14m-3 0h6"/>'),
+      save: svg('<path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"/>')
+    };
+    function mdToText(md) {
+      return String(md || "").replace(/\r\n/g, "\n").replace(/^---\n[\s\S]*?\n---\n+/, "").replace(/<!--[\s\S]*?-->/g, "").replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)/g, "$1").replace(/^\s*(?:```|~~~).*$/gm, "").replace(/^\s{0,3}#{1,6}\s+/gm, "").replace(/^\s{0,3}(?:>\s?)+/gm, "").replace(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/gm, "").replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/==([^=\n]+)==/g, "$1").replace(/~~([^~\n]+)~~/g, "$1").replace(/`([^`\n]+)`/g, "$1").replace(/<\/?[a-z][^>\n]*>/gi, "").replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
+    }
     function stripLinkDecor(raw) {
       let s = String(raw || "").trim();
       if (!s) return "";
@@ -16009,8 +17113,39 @@ var require_agent_view = __commonJS({
             }
             const badge = D.createElement("span");
             badge.className = "lb-agent-badge";
-            badge.textContent = "只读 · 机读版";
+            badge.textContent = "机读版";
             left.appendChild(badge);
+            const action = (label, icon, run) => {
+              const button = D.createElement("button");
+              button.type = "button";
+              button.className = "lb-agent-act";
+              button.innerHTML = icon;
+              button.setAttribute("aria-label", label);
+              const name = D.createElement("span");
+              name.textContent = label;
+              button.appendChild(name);
+              button.onclick = async () => {
+                try {
+                  await run();
+                } catch (e) {
+                  plugin.notify?.(label + "失败：" + e.message, { kind: "error" });
+                }
+              };
+              left.appendChild(button);
+            };
+            const fileName = (resolvedTitle || "机读版").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim().slice(0, 80) + ".md";
+            if (typeof plugin.copyTextAsFile === "function" && !obsidian2?.Platform?.isMobile) action("复制文件", COPY_ICONS.file, () => plugin.copyTextAsFile(fileName, md));
+            action("复制文字", COPY_ICONS.text, async () => {
+              await D.defaultView.navigator.clipboard.writeText(mdToText(md));
+              plugin.notify?.("已复制纯文字");
+            });
+            action("导出", COPY_ICONS.save, () => {
+              const link = D.createElement("a");
+              link.download = fileName;
+              link.href = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(link.href), 1e3);
+            });
             const pathEl = D.createElement("span");
             pathEl.className = "lb-agent-path";
             pathEl.textContent = fullPath;
@@ -16248,6 +17383,7 @@ var require_agent_view = __commonJS({
     module2.exports.resolveAgentPath = resolveAgentPath;
     module2.exports.extractTitleFromMarkdown = extractTitleFromMarkdown;
     module2.exports.stripLinkDecor = stripLinkDecor;
+    module2.exports.mdToText = mdToText;
   }
 });
 
@@ -16293,6 +17429,7 @@ function defaultDownloadsFolder() {
 }
 var LB_MODULES = {
   pageHost: () => require_page_host(),
+  danmaku: () => require_danmaku(),
   remoteUI: () => require_remote_ui(),
   mediaNav: () => require_media_nav(),
   noTooltip: () => require_no_tooltip(),
@@ -16369,19 +17506,19 @@ function effectiveTextAI(settings, name = settings.activeModel) {
   if (!entry || entry.mode === "inherit") return settings;
   const keep = Object.fromEntries(Object.entries(entry).filter(([key, value]) => key !== "name" && value != null && value !== ""));
   const base = { ...settings.textAI };
-  const ownKey = ["apiKey", "keyFile", "apiKeyEnv"].some((key) => String(keep[key] || "").trim());
+  const ownKey = ["apiKey", "keyFile", "apiKeyEnv", "keyPool"].some((key) => String(keep[key] || "").trim());
   const host = endpointHost(keep.endpoint || base.endpoint || "");
   const otherHost = host !== endpointHost(base.endpoint || "");
   if (entry.mode === "http" && !ownKey && otherHost && !["127.0.0.1", "localhost", "::1"].includes(host))
     return { ...settings, modelFallback: { name, reason: "no_key_other_host", host } };
-  if (ownKey || otherHost) for (const key of ["apiKey", "keyFile", "keyField", "apiKeyEnv"]) delete base[key];
+  if (ownKey || otherHost) for (const key of ["apiKey", "keyFile", "keyField", "apiKeyEnv", "keyPool"]) delete base[key];
   return { ...settings, textAI: { ...base, ...keep } };
 }
 function modelState(settings, name = settings.activeModel) {
   const chosen = effectiveTextAI(settings, name), cfg = chosen.textAI || {};
   const entry = (settings.models || []).find((model) => model.name === name) || {};
   const inherited = !entry.mode || entry.mode === "inherit" || !!chosen.modelFallback;
-  const key = cfg.mode !== "http" ? "n/a" : cfg.apiKey ? !inherited && entry.apiKey ? "own" : "inherit-key" : cfg.keyFile ? !inherited && entry.keyFile ? "file" : "inherit-file" : cfg.apiKeyEnv ? "env" : "none";
+  const key = cfg.mode !== "http" ? "n/a" : cfg.apiKey ? !inherited && entry.apiKey ? "own" : "inherit-key" : cfg.keyPool ? "pool" : cfg.keyFile ? !inherited && entry.keyFile ? "file" : "inherit-file" : cfg.apiKeyEnv ? "env" : "none";
   return {
     name,
     mode: cfg.mode,
@@ -16674,6 +17811,24 @@ function mergeSettings(saved) {
   }
   if (saved && typeof saved === "object") {
     for (const key of Object.keys(saved)) if (!(key in out)) out[key] = JSON.parse(JSON.stringify(saved[key]));
+  }
+  return out;
+}
+function mergeConcurrentSetting(key, baseline, local, disk) {
+  if (!baseline || JSON.stringify(disk) === baseline) return local;
+  const before = JSON.parse(baseline);
+  if (key === "models" && [before, local, disk].every(Array.isArray)) {
+    const names = (list) => JSON.stringify(list.map((m) => m.name));
+    if (names(local) !== names(before) || names(disk) !== names(before))
+      throw new Error("另一个窗口改了模型列表，请重新加载后再保存");
+    return local.map((m, i) => JSON.stringify(m) === JSON.stringify(before[i]) ? disk[i] : m);
+  }
+  if (![before, local, disk].every((x) => x && typeof x === "object" && !Array.isArray(x))) return local;
+  const out = { ...disk };
+  for (const field of /* @__PURE__ */ new Set([...Object.keys(before), ...Object.keys(local)])) {
+    if (JSON.stringify(local[field]) === JSON.stringify(before[field])) continue;
+    if (field in local) out[field] = local[field];
+    else delete out[field];
   }
   return out;
 }
@@ -17053,11 +18208,14 @@ function syncSummaryLine(sum, now = Date.now()) {
   const ss = sum && sum.sync && typeof sum.sync === "object" ? sum.sync : null;
   if (!ss) return "";
   const num = (v) => v === null || v === void 0 || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
-  const when = shortWhen(ss.last_success, now), added = num(ss.new), left = num(ss.deferred);
-  return [when && `上次：${when}`, added != null && `新增 ${added} 篇`, left != null && `还剩 ${left} 篇`].filter(Boolean).join(" · ");
+  const snap = ss.snapshot_only === true;
+  const cancelled = ss.end_reason === "cancelled" || ss.code === "CANCELLED";
+  const when = shortWhen(snap || cancelled ? ss.finished_at || ss.updated_at : ss.last_success, now), added = num(ss.new), left = num(ss.deferred);
+  return [when && `上次：${when}`, snap && "按名单补抓", added != null && `新增 ${added} 篇`, left != null && `还剩 ${left} 篇`].filter(Boolean).join(" · ");
 }
 function syncStateHead(st) {
   if (!st || !["running", "failed", "blocked"].includes(st.state)) return "";
+  if (st.code === "CANCELLED" || st.end_reason === "cancelled") return "已取消";
   const head = st.label || st.message || (st.state === "running" ? "正在同步…" : "");
   if (st.state !== "running") return head;
   const num = (v) => v === null || v === void 0 || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
@@ -17545,6 +18703,23 @@ var LinkBrainActions = class extends Plugin {
       const vs = leaf?.getViewState();
       if (vs?.state?.mode === "source") leaf.setViewState({ ...vs, state: { ...vs.state, mode: "preview" } });
     }));
+    if (typeof document !== "undefined" && this.registerDomEvent) {
+      const onReportLink = (e) => this.openReportSource(e);
+      this.registerDomEvent(document, "click", onReportLink, true);
+      if (this.app.workspace?.on) this.registerEvent(this.app.workspace.on("window-open", (_w, win) => {
+        if (win?.document) this.registerDomEvent(win.document, "click", onReportLink, true);
+      }));
+    }
+    if (this.app.workspace?.on) {
+      const tagReports = () => {
+        for (const l of this.app.workspace.getLeavesOfType("markdown")) {
+          const f = l.view?.file;
+          l.view?.contentEl?.classList?.toggle("lb-report-note", !!(f && this.app.metadataCache.getFileCache(f)?.frontmatter?.["lb-report"]));
+        }
+      };
+      for (const ev of ["file-open", "layout-change"]) this.registerEvent(this.app.workspace.on(ev, tagReports));
+      this.app.workspace.onLayoutReady?.(tagReports);
+    }
     if (this.app.workspace?.on) this.registerEvent(this.app.workspace.on("file-open", (file) => {
       if (!(file instanceof TFile) || !this.app.metadataCache.getFileCache(file)?.frontmatter?.["lb-page"]) return;
       this.legacyPageHint(file).catch(() => {
@@ -17629,7 +18804,7 @@ var LinkBrainActions = class extends Plugin {
   // _diskSnap = 上次和磁盘对齐时每个顶层键的 JSON；内存值和它不同 = 本窗口改过。
   snapDisk(raw) {
     this._diskSnap = {};
-    for (const [k, v] of Object.entries(raw || {})) this._diskSnap[k] = JSON.stringify(v);
+    for (const [k, v] of Object.entries(mergeSettings(raw))) this._diskSnap[k] = JSON.stringify(v);
   }
   // 1027 根因修复（用户自定义的目录标题 10-17 → 10-26 之间在 data.json 里成了空串）：saveMerged 靠「内存值 ≠ 快照」认本窗口改过的键，
   // 但两次保存（改标题、页面防抖存的列数 / 编排、设置页、remote beforeSave）以前不排队：后一次的 loadData 读在前一次写盘之前、
@@ -17660,17 +18835,18 @@ var LinkBrainActions = class extends Plugin {
   }
   async _saveMergedNow() {
     const got = await this._loadDataSettled();
-    const disk = got.ok ? got.raw : null;
-    const out = { ...disk || {} };
+    if (!got.ok) throw got.error;
+    const disk = got.raw && mergeSettings(got.raw);
+    const out = { ...got.raw || {} };
     const snap = this._diskSnap || {};
     const dirty = this._dirtyKeys || /* @__PURE__ */ new Set();
-    this._dirtyKeys = /* @__PURE__ */ new Set();
     for (const [k, v] of Object.entries(this.settings)) {
       const mine = JSON.stringify(v);
-      if (!disk || !(k in disk) || mine !== snap[k] || dirty.has(k)) out[k] = v;
-      else this.settings[k] = refreshInPlace(this.settings[k], disk[k]);
+      const value = !disk || !(k in disk) ? v : mine !== snap[k] || dirty.has(k) ? mergeConcurrentSetting(k, snap[k], v, disk[k]) : disk[k];
+      out[k] = refreshInPlace(v, value);
+      this.settings[k] = out[k];
     }
-    this._selfWriteAt = Date.now();
+    this._dirtyKeys = /* @__PURE__ */ new Set();
     try {
       await this.saveData(out);
     } catch (e) {
@@ -17692,7 +18868,6 @@ var LinkBrainActions = class extends Plugin {
       let timer = null;
       const w = fs2.watch(dir, { persistent: false }, (_ev, name) => {
         if (name && name !== "data.json") return;
-        if (Date.now() - (this._selfWriteAt || 0) < 1500) return;
         clearTimeout(timer);
         timer = setTimeout(() => this.onExternalSettingsChange(), 400);
       });
@@ -17714,10 +18889,13 @@ var LinkBrainActions = class extends Plugin {
       const got = await this._loadDataSettled();
       if (!got.ok) throw got.error;
       const raw = got.raw, old = this._diskSnap || {}, mine = {};
-      for (const [k, v] of Object.entries(this.settings || {})) if (k in old && JSON.stringify(v) !== old[k]) mine[k] = v;
-      this.snapDisk(raw);
       const next = mergeSettings(raw);
-      for (const k of Object.keys(mine)) next[k] = mine[k];
+      if (JSON.stringify(next) === JSON.stringify(this.settings)) return;
+      for (const [k, v] of Object.entries(this.settings || {})) {
+        if (k in old && JSON.stringify(v) !== old[k]) mine[k] = mergeConcurrentSetting(k, old[k], v, next[k]);
+      }
+      this.snapDisk(raw);
+      Object.assign(next, mine);
       refreshInPlace(this.settings, next);
       await this.remoteUI?.attach?.();
       this.app?.workspace?.trigger?.("link-brain:settings");
@@ -18224,6 +19402,22 @@ var LinkBrainActions = class extends Plugin {
       }
     }
     return null;
+  }
+  // 只管报告笔记（页头 lb-report）阅读视图里的库内链接；Ctrl / 中键照旧开新标签，手机没有右侧就照旧跳
+  openReportSource(e) {
+    if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || obsidian.Platform?.isMobile) return false;
+    const a = e.target?.closest?.("a.internal-link");
+    if (!a) return false;
+    const leaf = this.app.workspace.getLeavesOfType("markdown").find((l) => l.view?.containerEl?.contains(a));
+    const file = leaf?.view?.file;
+    if (!file || !this.app.metadataCache.getFileCache(file)?.frontmatter?.["lb-report"]) return false;
+    const link = String(a.getAttribute("data-href") || a.getAttribute("href") || "").split("#")[0];
+    const dest = link && this.app.metadataCache.getFirstLinkpathDest(link, file.path);
+    if (!dest || dest.path === file.path) return false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    this.openArchiveSource(dest.path, a).catch((err) => this.notify?.("没打开：" + (err?.message || err), { kind: "error" }));
+    return true;
   }
   openAgentView(rel, opts = {}) {
     if (!this.agentView) {
@@ -18776,9 +19970,14 @@ var LinkBrainActions = class extends Plugin {
   }
   async setFeature(name, on) {
     if (!FEATURE_KEYS.includes(name)) return false;
-    this.settings.features = { ...this.settings.features || {}, [name]: !!on };
-    this.markSettingDirty?.("features");
-    await this.saveSettings();
+    const previous = this.settings.features;
+    this.settings.features = { ...previous || {}, [name]: !!on };
+    try {
+      await this.saveSettings();
+    } catch (e) {
+      this.settings.features = previous;
+      throw e;
+    }
     this.app.workspace?.trigger?.("link-brain:settings");
     return true;
   }
@@ -19113,11 +20312,13 @@ var LinkBrainActions = class extends Plugin {
       checking: ["检查中", "加载中，请稍候", ""],
       idle: ["", "读取组件没在运行，还没有登录证据；点「检查」会启动它确认。", ""]
     };
+    const neverLoggedIn = (r) => platform.id === "xhs" && !!this.settings?.setup?.newcomer && !r.account && !r.code && ["idle", "unknown"].includes(r.state) && authStateOf(r) === "unknown" && !needsVerify(r);
     const buttonOf = (r) => {
       if (["checking", "busy", "syncing", "unconfigured"].includes(r.state)) return { kind: "", text: "" };
       const auth = authStateOf(r);
       if (auth === "logged_out") return { kind: "login", text: r.state === "expired" || r.account ? "重新登录" : "登录" };
       if (needsVerify(r)) return { kind: "verify", text: "去验证" };
+      if (neverLoggedIn(r)) return { kind: "login", text: "登录" };
       if (auth === "unknown" || ["disconnected", "error"].includes(r.state)) return { kind: "check", text: r.state === "idle" ? "检查" : "重试" };
       return { kind: "", text: "" };
     };
@@ -19130,7 +20331,14 @@ var LinkBrainActions = class extends Plugin {
         r = { ...r, auth_state: authStateOf(r), state: "syncing", code: "", message: "同步中", next_step: "" };
       }
       current = r;
+      const wasState = this.accountState?.[platform.id];
       (this.accountState || (this.accountState = {}))[platform.id] = r.state;
+      if (wasState !== r.state) {
+        try {
+          this.homeUI?.()?._internals?.repaint?.();
+        } catch {
+        }
+      }
       try {
         this.setupNotify?.();
       } catch (e) {
@@ -19139,7 +20347,7 @@ var LinkBrainActions = class extends Plugin {
       const [plain, tip] = VIEW[r.state] || VIEW.unknown;
       const restrictions = restrictionLines(r);
       const replyCooling = !!r.sub_comments_until && !r.code;
-      const tri = accountTriState(r, { prev: shownLabel });
+      const tri = neverLoggedIn(r) && !["checking", "busy", "syncing"].includes(r.state) ? { label: "还没登录", cls: "not_logged_in" } : accountTriState(r, { prev: shownLabel });
       shownLabel = tri.label || shownLabel;
       const why = r.code ? honest(r, registryEntry(registry, r.code)?.label || "") : "";
       const detail = replyCooling ? "" : honest(r, r.next_step || tip || (plain && plain !== tri.label ? plain : "") || (r.state !== "ready" ? r.message : "") || "");
@@ -19332,9 +20540,8 @@ var LinkBrainActions = class extends Plugin {
   // 1010 作者：「说有进度条，其实没有」——现在是真进度：`comments <id> --progress` 每走一步报一个事件（等号 / 读评论区 / 合并 /
   // 下图 / 写进笔记，见 link_brain/ingest.py progress_emitter），记在 this.commentFetch；note-actions.js 画在这篇评论区顶上
   // （一行字 + 细条），底部状态栏「⟳ 抓全部评论 · 读评论区 1:05」同步。号被后台补评论占着时最多等 10 分钟（它这一篇补完就让）。
-  // 1217 作者「抓之前要二次确认」「抓完很啰嗦」：入口（评论区按钮 / 命令 / 右键菜单）一律先弹确认框；
-  // 进度和结果只在评论区顶上那一行（+ 状态栏），成功不再弹通知，没成才弹。confirmed=true 跳过确认（测试 / 已确认过的调用方）
-  async fetchAllComments(file = this.app.workspace.getActiveFile(), { resume = false, confirmed = false } = {}) {
+  // 单击即抓，冷却和重试时间照后端结果提示一次。
+  async fetchAllComments(file = this.app.workspace.getActiveFile()) {
     const itemId = file && this.app.metadataCache.getFileCache(file)?.frontmatter?.link_brain?.item_id;
     if (!itemId) {
       new Notice2("先打开一篇归档的笔记，再运行这个命令。");
@@ -19343,14 +20550,6 @@ var LinkBrainActions = class extends Plugin {
     if (this.running) {
       new Notice2(`正在${this.running}，完成后再试。`);
       return;
-    }
-    if (!confirmed) {
-      const ok = await this.confirm(resume ? { title: "接着补抓没齐的评论？", body: "只补缺的部分，已存的不会重复。进度显示在评论区顶上。", ok: "接着补" } : { title: "抓这篇的全部评论？", body: "会打开小红书页面读评论，热门笔记要几分钟到十几分钟。进度显示在评论区顶上。", ok: "开始抓" });
-      if (!ok) return null;
-      if (this.running) {
-        new Notice2(`正在${this.running}，完成后再试。`);
-        return;
-      }
     }
     const title = this.app.metadataCache.getFileCache(file)?.frontmatter?.title || file.basename;
     const now = this.nowMs();
@@ -19747,6 +20946,10 @@ var LinkBrainActions = class extends Plugin {
       if (force) args.push("--force");
       const r = await this.runJSON(args, "登录未完成，请重试。");
       this.accountCache = { row: r, at: Date.now(), deep: true };
+      if (this.loginOk(r) && this.settings?.setup?.newcomer) {
+        this.settings.setup.newcomer = false;
+        Promise.resolve(this.saveSettings()).catch((e) => console.error("[lb] 没存上", e));
+      }
       return r;
     } finally {
       if (slot) this.running = null;
@@ -20207,7 +21410,16 @@ var LinkBrainActions = class extends Plugin {
     else require("electron").shell.showItemInFolder(result.path);
     return result;
   }
-  async copyFileBundle(file) {
+  // 把一段文字当成一个文件放进剪贴板：先落到系统临时目录，再复制这个文件
+  async copyTextAsFile(name, text) {
+    const dir = path.join(require("os").tmpdir(), "link-brain-copy");
+    const fs2 = require("fs");
+    fs2.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, name);
+    fs2.writeFileSync(file, text, "utf8");
+    await this.copyFileBundle(file, "已复制文件，直接粘贴就行");
+  }
+  async copyFileBundle(file, done = "文件包已复制，可粘贴到支持文件的应用") {
     const script = "Add-Type -AssemblyName System.Windows.Forms; $files=New-Object System.Collections.Specialized.StringCollection; [void]$files.Add('" + file.replace(/'/g, "''") + "'); [System.Windows.Forms.Clipboard]::SetFileDropList($files)";
     await new Promise((resolve, reject) => {
       const child = spawn("powershell.exe", ["-NoProfile", "-STA", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true });
@@ -20216,7 +21428,7 @@ var LinkBrainActions = class extends Plugin {
       child.on("error", reject);
       child.on("close", (code) => code === 0 ? resolve() : reject(new Error(err || "复制文件失败")));
     });
-    new Notice2("文件包已复制，可粘贴到支持文件的应用");
+    new Notice2(done);
   }
   // 批次 D · L2 N11「问这篇」：问收藏页的来源预设成这一篇（不自动提交）。L3 在笔记 ⋯ 菜单 / 命令面板里调它。
   async askAboutNote(file = this.app.workspace.getActiveFile?.()) {
@@ -20241,7 +21453,7 @@ var LinkBrainActions = class extends Plugin {
     this.app.workspace.trigger?.("link-brain:wiki-diary");
   }
   // leaf（可选，10-04 ⑩）：在指定窗格里打开（笔记正文的「← 目录」= 它自己那一格）；没给 = 当前窗格
-  async openLibraryPage(role, leaf = null) {
+  async openLibraryPage(role, leaf = null, made = false) {
     const prefix = this.lbRoot ? this.lbRoot + "/" : "";
     for (const file of this.app.vault.getMarkdownFiles()) {
       if (file.parent.path !== (this.lbRoot || "/") && file.parent.path !== this.lbRoot) continue;
@@ -20249,10 +21461,10 @@ var LinkBrainActions = class extends Plugin {
       if (cached === role || (await this.app.vault.cachedRead(file)).slice(0, 300).includes("lb-page: " + role + "\n")) {
         if (leaf && typeof leaf.openFile === "function") {
           await leaf.openFile(file);
-          return;
+          return true;
         }
         await this.app.workspace.openLinkText(file.path, "", false);
-        return;
+        return true;
       }
     }
     const feature = { wiki: "personalWiki", "bili-pending": "bilibili" }[role];
@@ -20269,6 +21481,11 @@ var LinkBrainActions = class extends Plugin {
     if (!initialized) {
       this.notify("收藏库还没准备好：先在设置里完成首次设置，目录会自动生成", { kind: "info" });
       this.openSetupPage("overview");
+      return;
+    }
+    if (feature && !made) {
+      const r = await this.refreshCatalog("正在准备这一页");
+      if (r && r.code === 0) return this.openLibraryPage(role, leaf, true);
       return;
     }
     this.notify("这个页面不见了（可能被删了或挪走了）：点「重新生成」放回原处", { kind: "warn", actions: [{ label: "重新生成", run: () => this.refreshCatalog() }] });
@@ -20706,7 +21923,7 @@ ${r.all.trim()}`);
     const args = ["-m", "link_brain", "note", "star", itemId];
     if (!on) args.push("--off");
     try {
-      const { json } = await this.runPy(args, { label: "收藏", fallback: "后台没返回结果" });
+      const { json } = await LB_MODULES.danmaku().withNotesLocks(this.app, [itemId], () => this.runPy(args, { label: "收藏", fallback: "后台没返回结果" }));
       const result = json || {};
       if (result.status !== "ok") throw new Error(result.status || "后台没返回结果");
       this.app.workspace.trigger("link-brain:star", itemId, result.starred);
@@ -20731,7 +21948,7 @@ ${r.all.trim()}`);
       if (!on) args.push("--off");
       let json = null, why = "";
       try {
-        ({ json } = await this.runPy(args, { label: "收藏", fallback: "收藏没保存上" }));
+        ({ json } = await LB_MODULES.danmaku().withNotesLocks(this.app, batch, () => this.runPy(args, { label: "收藏", fallback: "收藏没保存上" })));
       } catch (e) {
         lastError = e;
         why = e.message;

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
-import shutil
+import os
 import sqlite3
 from pathlib import Path
 
@@ -185,14 +185,14 @@ def test_jsonl_half_written_line_is_skipped(vault):
 
 def test_delete_crash_while_moving_keeps_tombstone_and_resumes(vault, monkeypatch):
     obj = _ingested(vault)
-    real_move = shutil.move
+    real_move = os.rename
 
     def boom(src, dst):
         if Path(src) == obj:
             raise OSError("模拟：挪对象目录时崩了")
         return real_move(src, dst)
 
-    monkeypatch.setattr(remove.shutil, "move", boom)
+    monkeypatch.setattr(remove.os, "rename", boom)
     out = remove.delete_items([ITEM_ID])
     assert out["ok"] is False and out["results"][0]["status"] == "failed"
     assert obj.is_dir()  # 文件没挪完
@@ -210,7 +210,7 @@ def test_delete_crash_while_moving_keeps_tombstone_and_resumes(vault, monkeypatc
     assert ingest.ingest_url("https://example.invalid/share", refresh=True)["status"] == "trashed"
 
     # 再删一次能接着做完
-    monkeypatch.setattr(remove.shutil, "move", real_move)
+    monkeypatch.setattr(remove.os, "rename", real_move)
     assert remove.delete_items([ITEM_ID])["deleted"] == 1
     assert not obj.exists()
     trash = vault / "_trash" / "xiaohongshu" / NOTE_ID
@@ -248,11 +248,11 @@ def test_delete_tombstone_write_fails_files_untouched(vault, monkeypatch):
 
 def test_restore_finishes_pending_delete_first(vault, monkeypatch):
     obj = _ingested(vault)
-    real_move = shutil.move
-    monkeypatch.setattr(remove.shutil, "move",
+    real_move = os.rename
+    monkeypatch.setattr(remove.os, "rename",
                         lambda s, d: (_ for _ in ()).throw(OSError("崩")) if Path(s) == obj else real_move(s, d))
     remove.delete_items([ITEM_ID])
-    monkeypatch.setattr(remove.shutil, "move", real_move)
+    monkeypatch.setattr(remove.os, "rename", real_move)
     conn = index_mod.connect()
     try:
         assert remove.restore_item(conn, ITEM_ID)["status"] == "restored"

@@ -244,6 +244,19 @@ def sync_tombstones(conn: sqlite3.Connection) -> None:
         raise
 
 
+def live_objects(conn: sqlite3.Connection, cols: str = "o.*", where: str = "",
+                 order: str = "o.item_id") -> list[sqlite3.Row]:
+    """后台按索引选材——objects 里没有屏蔽记录（pending / done 都排除）的行。
+    pending 的交给 remove.finish_pending / 恢复收尾，后台不碰（和 domain.lookup「墓碑优先」一致）。"""
+    sql = (f"SELECT {cols} FROM objects o WHERE NOT EXISTS "
+           "(SELECT 1 FROM tombstones t WHERE t.source = o.source AND t.source_id = o.source_id)")
+    if where:
+        sql += f" AND ({where})"
+    if order:
+        sql += f" ORDER BY {order}"
+    return conn.execute(sql).fetchall()
+
+
 def relpath_from_vault(path: Path) -> str:
     return str(Path(path).resolve().relative_to(storage.vault_root().resolve())).replace("\\", "/")
 

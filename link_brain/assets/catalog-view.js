@@ -65,7 +65,7 @@ width:100%;max-width:1440px;margin:0 auto;box-sizing:border-box;height:auto;disp
 .lbc-top>.lbc-tools{position:absolute;top:0;right:0;}
 .lbc-top.is-tools-static>.lbc-tools{position:static;justify-content:flex-end;margin:0 0 8px;}
 .lbc-top.is-tools-static .lbc-titleblock{padding:0;--lbc-title-pad:0px;}
-.lbc-titlerow{display:flex;align-items:flex-end;justify-content:flex-start;min-width:0;max-width:100%;padding-left:.1em;}
+.lbc-titlerow{display:flex;align-items:flex-end;justify-content:flex-start;min-width:0;max-width:100%;padding-left:0;}
 ${LB.brandCss('.lbc-title', '.lbc-engr')}
 /* 1026 场景 02：标题照共用的雕刻样式，字号再按右侧「编排 / 管理」让出的宽度收（长标题、放大都不出页头） */
 /* 1031 作者「应该和问收藏对齐（都是方型的框），目录页也是」：标题改成和问收藏 / Wiki 一样的小号刻线字（34px，窄了 30 / 26），靠左，后面紧跟三页切换 */
@@ -425,6 +425,7 @@ ${LB.brandCss('.lbc-title', '.lbc-engr')}
 .lbc-menu .lbc-range input{height:26px;font-size:12px;padding:0 4px;}
 .lbc-menu .lbc-range button{height:26px;padding:0 10px;font-size:12px;}
 /* 1011 时间菜单紧凑版：左边一列小标签，右边一行分段 / 一行小块；选中用强调色填满（亮 / 暗主题都跟 Obsidian 变量走） */
+.lbc-wrap .lbc-ctl button.lbc-playall[hidden]{display:none!important;}
 .lbc-menu.lbc-time-menu{padding:8px 10px;min-width:0;max-width:min(460px,calc(100vw - 16px));box-sizing:border-box;}
 .lbc-time-menu .lbc-tm-row{display:flex;align-items:flex-start;gap:10px;padding:3px 0;}
 .lbc-time-menu .lbc-tm-label{flex:0 0 auto;width:2.6em;line-height:26px;font-size:12px;color:var(--text-muted);}
@@ -787,7 +788,7 @@ ${LB.brandCss('.lbc-title', '.lbc-engr')}
 .lbc-titleblock{flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:6px;padding:0 var(--lbc-tools-w,260px) 0 0!important;--lbc-title-pad:var(--lbc-tools-w,260px);}
 .lbc-top.is-title-clear .lbc-titleblock{padding:0!important;--lbc-title-pad:0px;}
 .lbc-wrap:not(.is-arranging) .lbc-top:not(.is-tools-static) .lbc-titleblock{padding:0 var(--lbc-tools-w,260px) 0 0!important;--lbc-title-pad:var(--lbc-tools-w,260px);}
-.lbc-titlerow{justify-content:flex-start;padding-left:.1em;}
+
 .lbc-title{font-size:min(calc(36px * var(--lbc-title-k,1)),max(16px,calc((100cqi - var(--lbc-title-pad,var(--lbc-tools-w,260px)) - 12px) / (var(--lbc-title-em,12) * 1.12))));line-height:1.05;}
 .lbc-top.is-tools-static .lbc-title{font-size:min(calc(30px * var(--lbc-title-k,1)),max(16px,calc((100cqi - 12px) / (var(--lbc-title-em,12) * 1.12))));}
 .lbc-top.is-tools-static .lbc-titleblock{padding:0!important;--lbc-title-pad:0px;}
@@ -838,7 +839,7 @@ ${LB.brandCss('.lbc-title', '.lbc-engr')}
 .lbc-wrap .lbc-top.is-fold-2 .lbc-blk-types > .lbc-scope > :not(.lbc-fold-btn){display:none!important;}
 .lbc-wrap .lbc-top.is-fold-2 .lbc-blk-types button.lbc-filters-fold{display:inline-flex!important;}
 .lbc-wrap .lbc-top.is-fold-2 .lbc-row.is-free > .lbc-rcol:has(> .lbc-blk-albums){display:none!important;}
-.lbc-wrap .lbc-top.is-fold-4 .lbc-row.is-free > .lbc-rcol.is-grow{flex:0 0 auto!important;min-width:0!important;position:relative;}
+.lbc-wrap .lbc-top.is-fold-4 .lbc-row.is-free > .lbc-rcol.is-grow{flex:0 0 auto!important;min-width:28px!important;container-type:normal;position:relative;}
 .lbc-wrap .lbc-top.is-fold-4 .lbc-searchbox:not(:focus-within):not(.has-text){flex:0 0 28px!important;width:28px!important;border-bottom-color:transparent!important;cursor:pointer;}
 .lbc-wrap .lbc-top.is-fold-4 .lbc-searchbox:not(:focus-within):not(.has-text) input{width:0!important;padding:0!important;opacity:0;}
 .lbc-wrap .lbc-top.is-fold-4 .lbc-searchbox:is(:focus-within,.has-text){position:absolute;right:0;bottom:8px;z-index:5;width:220px!important;background:var(--c-bg)!important;}
@@ -855,11 +856,12 @@ ${LB.brandCss('.lbc-title', '.lbc-engr')}
 .lbc-wrap .lbc-ctl button.lbc-time.lbc-pill{height:auto!important;padding:12px 2px 10px!important;font:400 15.5px/1.3 var(--f-serif)!important;}
 .lbc-wrap .lbc-tools button[hidden]{display:none!important;}
 /* 1101 作者：··· 和问收藏页同一个（20px 省略号字符，44px 圆钮），不用粗圆点 */
-.lbc-wrap .lbc-tools button.lb-manage{width:44px!important;height:44px!important;min-width:44px;font-size:20px!important;font-weight:500;color:var(--lb-ink)!important;}
+.lbc-wrap .lbc-tools button.lb-manage{width:36px!important;height:36px!important;min-width:36px;color:var(--lb-ink)!important;}
 /* 「近 7 天 · 最近导入 ↓」：纯文字按钮，前面一道细竖线隔开（不要胶囊框） */
 .lbc-wrap .lbc-ctl button.lbc-time.lbc-pill{border:0!important;border-radius:0!important;background:transparent!important;padding:12px 2px 10px!important;color:var(--c-ink);}
 .lbc-wrap .lbc-ctl.lbc-blk-sort{position:relative;}
 .lbc-wrap .lbc-ctl.lbc-blk-sort::before{content:"";align-self:flex-end;margin-bottom:13px;width:1px;height:15px;margin-right:12px;background:var(--c-line);}
+.lbc-wrap .lbc-top.is-fold-4 .lbc-ctl.lbc-blk-sort::before{display:none;}
 /* 数字一律齐线（Cormorant 默认旧式数字高低不齐；font 简写会把它重置掉，这里兜一次） */
 .lbc-wrap *{font-variant-numeric:lining-nums tabular-nums;}
 /* 1101 作者：不要分类那一整行、不要 Tag、不要「我的收藏 ▾」（编排里也不出） */
@@ -1463,6 +1465,7 @@ const HIST_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const jumps = tools.createEl('nav', { cls: 'lb-page-nav lbc-jumps' });
 for (const [role, label] of [...(starredPage ? [['catalog', '浏览收藏']] : []), ['chat', '问收藏'], ['wiki', 'WIKI']]) {
   const b = jumps.createEl('button', { cls: 'lbc-pnav-' + role, text: label }); b.type = 'button';
+  if (role === 'wiki') LB.wikiJump(b);
   b.onclick = () => { const p = provider(); if (role !== 'chat' && typeof p?.openLibraryPage === 'function') p.openLibraryPage(role); else LB.openPage(role); };
 }
 LB.portalJump(jumps);
@@ -1472,7 +1475,7 @@ const histTool = tools.createEl('button', { cls: 'lbc-hist lbc-icon-btn' });
 histTool.type = 'button'; histTool.innerHTML = HIST_SVG; histTool.onclick = e => openUpdated(e); histTool.hidden = !devLog(); histTool.createEl('span', { cls: 'lb-visually-hidden', text: '同步记录' });
 const manage = mobile ? null : tools.createEl('button', { cls: 'lb-manage lbc-manage' });
 if (manage) {
-  manage.type = 'button'; manage.setText('…');   // 1101 作者「··· 颗粒度不一样，按问收藏的统一」：和问收藏同一个字符，不画粗圆点
+  manage.type = 'button'; manage.innerHTML = LB.DOTS_SVG;   // 1101 作者「··· 颗粒度不一样，按问收藏的统一」：三页同一个图标
   manage.createEl('span', { cls: 'lb-visually-hidden', text: '编排和管理' });   // 不设 aria-label / title：Obsidian 会渲染成悬浮框
 }
 // 1026 作者（16:55「它甚至没有回收站」；分类删了内容去哪不清楚）：「管理」按用途分组——
@@ -1562,6 +1565,9 @@ const typesBox = blocks.types.createEl('div', { cls: 'lbc-scope lbc-scope-types'
 let pinAlbums = {};   // 1031 她：每个来源自己挑摆在控制行上的专辑 { plat: [名字…] }；空 = 篇数最多的 5 个
 const albumsBox = blocks.albums.createEl('div', { cls: 'lbc-scope lbc-scope-albums' });   // 1028 作者：专辑放在类型后面，直接点得到
 const picksBox = blocks.picks.createEl('div', { cls: 'lbc-scope lbc-scope-picks' });
+// 1221 新手实测：筛出视频后找不到连播（入口只在单篇视频里）——筛「视频」时排序旁边出一颗「连播」
+const playTab = blocks.sort.createEl('button', { cls: 'lbc-pick lbc-playall', text: '连播' }); playTab.type = 'button'; playTab.hidden = true;
+playTab.onclick = () => { try { provider()?.playerUI?.openTagPicker?.({}); } catch (e) { LB.say('连播没打开：' + (e?.message || e), { kind: 'error' }); } };
 const timeTab = blocks.sort.createEl('button', { cls: 'lbc-time lbc-pill' }); timeTab.type = 'button';
 timeTab.onclick = e => { e?.stopPropagation?.(); openTimeMenu(timeTab); };
 const SEARCH_SVG = '<svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M9.4 9.4 13 13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
@@ -1795,6 +1801,7 @@ function renderScope() {
     typeTab('video', TYPE_LABEL.video, nVideo, mediaFilter === 'video', () => pickType('video'));
     typeTab('attachment', TYPE_LABEL.attachment, nAtt, mediaFilter === 'attachment', () => pickType('attachment'));
   }
+  playTab.hidden = !(mediaFilter === 'video' && typeof provider()?.playerUI?.openTagPicker === 'function');
   // Tag ▾：当前条件下最多的 40 个标签，选一个再缩小
   if (!starredPage || items.length) {
     const tchip = picksBox.createEl('button', { cls: 'lbc-pick lbc-tagpick' + (activeTag ? ' is-active' : ''), text: activeTag ? `#${activeTag}` : 'Tag' });
@@ -1834,7 +1841,7 @@ function renderScope() {
     chip.type = 'button'; chip.dataset.scope = 'album'; chip.setAttribute('aria-pressed', String(!!activeAlbum));
     if (after) typesBox.insertBefore(chip, after);   // 紧跟来源下拉
     const plat = activePlat || platsTab[0]?.[0] || '';
-    const none = /^(xhs|xiaohongshu)$/.test(plat) ? '还没读过小红书专辑：一键安装那一轮里排在「同步收藏」之后读，同步完了就有'
+    const none = /^(xhs|xiaohongshu)$/.test(plat) ? '还没读过小红书专辑：专辑不自动读，需要时手动读一次（albums sync）'
       : /^(bili|bilibili|bv)$/.test(plat) ? '还没读到 B 站收藏夹（同步一次就有）' : '这个来源没有专辑';
     // 1101 作者：专辑都收在「专辑 ▾」里，不再摆几个在栏上（1031 那版「常用专辑拎出来」撤掉）；选中的那个照旧写在按钮上「专辑：xx」
     chip.onclick = () => chipMenu('专辑', albums.length ? [
@@ -1866,6 +1873,7 @@ function renderScope() {
       rowOf('类型', [...typesBox.querySelectorAll('.lbc-type-tab')].map(b => ({ title: b.textContent, checked: b.classList.contains('is-active'), onClick: () => b.onclick() })));
       if (albumHost && albums.length) rowOf('专辑', [{ title: '全部专辑', checked: !activeAlbum, onClick: () => pickAlbum('') },
         ...albums.map(([n]) => ({ title: n, checked: n === activeAlbum, onClick: () => pickAlbum(n) }))]);
+      if (albumHost && albums.length) foldAlbums(menu.lastElementChild.querySelector('.lbc-chips'));
       const r = ff.getBoundingClientRect(); placeMenu(menu, r.left, r.bottom + 4);
       focusFirst(menu);
     };
@@ -2193,6 +2201,22 @@ function popMenu(items, e, anchor, pos) {
 const TIME_CHIPS = [['', '全部'], ['today', '今天'], ['7d', '7 天'], ['30d', '30 天']];
 // 1101 作者「这里样式都不一样」：控制行上的几个下拉（来源 / 专辑 / Tag / 我的收藏）和「最新在前」那个弹层用同一个样子——
 // 左边一个小标签、右边一排圆角小块，选中的黑底；收的还是 popMenu 那种 [{title, checked, onClick, separator, disabled}]，「名字（12）」写成「名字 12」
+function foldAlbums(chips) {
+  const choices = [...chips.querySelectorAll('button')];
+  if (choices.length <= 6) return;
+  const rest = choices.slice(5).filter(b => !b.classList.contains('is-on'));
+  for (const b of rest) b.remove();
+  const more = chips.createEl('button', { cls: 'lbc-menu-item lbc-chip', text: '展开全部 ' + (choices.length - 1) });
+  more.type = 'button';
+  more.onclick = e => {
+    e.stopPropagation();
+    more.remove();
+    chips.append(...rest);
+    const menu = chips.closest('.lbc-menu'), r = menu.getBoundingClientRect();
+    placeMenu(menu, r.left, r.top);
+    rest[0].focus();
+  };
+}
 function chipMenu(label, items, anchor) {
   const { menu, close } = menuShell('lbc-time-menu lbc-chip-menu', anchor);
   const row = menu.createEl('div', { cls: 'lbc-tm-row' });
@@ -2206,6 +2230,7 @@ function chipMenu(label, items, anchor) {
     b.type = 'button'; b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(!!it.checked));
     b.onclick = ev => { ev?.stopPropagation?.(); close(); it.onClick?.(ev); };
   }
+  if (label === '专辑') foldAlbums(chips);
   const r = anchor.getBoundingClientRect(); placeMenu(menu, r.left, r.bottom + 4);
   focusFirst(menu);
   return menu;
@@ -3064,11 +3089,6 @@ const colsOf = v => { v = Number(v) || 0; return v >= COLS_MIN && v <= COLS_MAX 
 function savedCols() { const p = provider(); return colsOf(p?.settings?.catalogColumns) || (p?.settings ? 0 : colsOf(saved.cols)); }
 // 每行几列：「···」菜单和收藏墙模块的「调整」是同一个设置
 const COL_CHOICES = [[0, '自动'], [2, '2 列'], [3, '3 列'], [4, '4 列'], [5, '5 列'], [6, '6 列']];
-function setCols(v) {
-  const n = colsOf(v); cols = n; applyCols(); saveState();
-  const q = provider(); if (q?.settings) { q.settings.catalogColumns = n; saveSettingSoon('catalogColumns'); }
-  laidN = 0; relayoutIfNeeded();
-}
 function applyCols() {
   grid.classList.toggle('lbc-has-cols', !!cols);
   if (cols) grid.style.setProperty('--lbc-cols', String(cols)); else grid.style.removeProperty('--lbc-cols');
@@ -3089,17 +3109,19 @@ function colCount() {
 const gapPx = () => Math.round((narrow() ? 14 : 24) * gapScale());
 function currentCols() { return cols || laidN || colCount(); }
 function setCols(next) {
-  next = Math.max(COLS_MIN, Math.min(COLS_MAX, Math.round(next)));
+  next = Math.round(Number(next) || 0);
+  if (next) next = Math.max(COLS_MIN, Math.min(COLS_MAX, next));   // 0 = 自动
   if (next === cols) return false;
   cols = next; applyCols(); saveState();
+  if (!cols) laidN = 0;
   relayoutIfNeeded();
-  LB.say(`瀑布流 ${cols} 列`, { ms: 1500 });
+  LB.say(cols ? `瀑布流 ${cols} 列` : '瀑布流列数：自动', { ms: 1500 });
   const p = provider();
   if (p?.settings) { p.settings.catalogColumns = cols; p.markSettingDirty?.('catalogColumns'); clearTimeout(p.__lbColsSave); p.__lbColsSave = setTimeout(() => { try { p.saveSettings?.(); } catch {} }, 600); }
   return true;
 }
 // dir > 0：卡片变大（列少）；dir < 0：卡片变小（列多）
-function stepCols(dir) { return setCols(currentCols() + (dir > 0 ? -1 : 1)); }
+function stepCols(dir) { return setCols(Math.max(COLS_MIN, currentCols() + (dir > 0 ? -1 : 1))); }
 // 页面级快捷键只给「用户正在看的那一页」（CM1：不再看鼠标停在哪）
 const pageActive = () => LB.activeLeafHas(wrap);
 function onColsKey(e) {
@@ -3148,6 +3170,8 @@ if (!LB.isDestroyed()) { keyPages.add(keyPage); LB.onUnload(() => keyPages.delet
     keyHost.addEventListener('blur', fire('blur'), { passive: true });
   } }
 
+// B 站多 P 折叠成的一张卡背后是几篇（foldBiliParts）：收藏、删除都落到每一 P 上
+const partsOf = x => (Array.isArray(x._partIds) && x._partIds.length ? x._partIds : [x.id]);
 // ── 删除收藏（C3）：直接移到回收站（1019 作者：不弹确认） → 只摘后端确认删掉的 ──
 let deleting = false;
 async function confirmDelete(list) {
@@ -3159,22 +3183,28 @@ async function confirmDelete(list) {
   const cards = list.map(x => cardCache.get(x.id)?.el).filter(Boolean);
   for (const c of cards) c.classList.add('is-deleting');
   try {
-    const r = await p.deleteItems(list.map(x => x.id));
+    // 1221 作者：多 P 的卡删整组（看到的是一张卡）
+    const r = await p.deleteItems(list.flatMap(partsOf));
     // 第 3 批：只摘后端确认删掉的；没删掉的保持选中、说清几篇和原因（CONVENTIONS §1）
     const results = r?.results || [];
-    const gone = new Set(results.filter(x => x.status === 'deleted' || x.status === 'ok').map(x => x.item_id));
+    // 多 P 的卡：上次已经删掉的那一 P 这次回「missing」，也算没了（不然重试永远报没删掉）
+    const multi = new Set(list.filter(x => partsOf(x).length > 1).flatMap(partsOf));
+    const goneIds = new Set(results.filter(x => x.status === 'deleted' || x.status === 'ok' || (x.status === 'missing' && multi.has(x.item_id))).map(x => x.item_id));
+    const gone = new Set(list.filter(x => partsOf(x).every(id => goneIds.has(id))).map(x => x.id));   // 一张卡的几 P 都删掉了才算这张卡没了
     for (let i = items.length - 1; i >= 0; i--) if (gone.has(items[i].id)) items.splice(i, 1);
     for (let i = allItems.length - 1; i >= 0; i--) if (gone.has(allItems[i].id)) allItems.splice(i, 1);   // 1020：items 可能只是一个来源的子集
     for (const id of gone) { selected.delete(id); const c = cardCache.get(id); c?.el?.remove(); cardCache.delete(id); }
     for (const c of cards) c.classList.remove('is-deleting');
     const left = list.filter(x => !gone.has(x.id));
     if (gone.size) { dataRev++; withAnchor(() => render()); }
-    if (left.length && !mobile) { for (const x of left) selected.add(x.id); selectMode = true; }
+    // 删掉了一部分 P 的卡不留选中：目录一刷新这张卡就换成剩下那一 P 的 id，旧的选中会对不上
+    const half = x => partsOf(x).some(id => goneIds.has(id));
+    if (left.length && !mobile) { for (const x of left) { if (half(x)) selected.delete(x.id); else selected.add(x.id); paintCard(x.id); } selectMode = true; }
     selectMode = selected.size > 0;
     paintSelectMode();
     if (!left.length) LB.say(`已删 ${gone.size} 篇，移到了回收站（可恢复）`, { kind: 'ok', actions: [{ label: '打开回收站', run: () => LB.openPage('trash') }] });
     else {
-      const why = [...new Set(left.map(x => { const row = results.find(y => y.item_id === x.id); return row?.error || (row?.status === 'missing' ? '库里没有这一篇（可能已经删过）' : row ? '没删掉' : '后台没回这一篇的结果'); }))];
+      const why = [...new Set(left.map(x => { const row = results.find(y => partsOf(x).includes(y.item_id) && !goneIds.has(y.item_id)); return row?.error || (row?.status === 'missing' ? '库里没有这一篇（可能已经删过）' : row ? '没删掉' : '后台没回这一篇的结果'); }))];
       LB.say((gone.size ? `已删 ${gone.size} 篇；` : '') + `${left.length} 篇没删掉：${why.join('；')}` + (gone.size ? '' : '（可以再点一次删除重试）'), { kind: 'error' });
     }
     if (r?.catalog_error) LB.say('目录没重建上：' + r.catalog_error, { kind: 'error' });
@@ -3291,7 +3321,6 @@ async function starMany(list, { single = false } = {}) {
   const restoreBar = !single ? setSelbarBusy(`正在${on ? '收藏' : '取消收藏'} ${todo.length} 篇…`) : () => {};
   let res = null, err = null;
   // 1217：B 站多 P 折叠成一张卡（foldBiliParts），星要落到每一 P 上——只写 P1 的话，别的 P 收着时这张卡取消不掉
-  const partsOf = x => (Array.isArray(x._partIds) && x._partIds.length ? x._partIds : [x.id]);
   try { res = await p.starNotes(todo.flatMap(partsOf), on); } catch (e) { err = e; }
   const byId = new Map((res?.results || []).map(r => [r.item_id, r]));
   // 1217（GPT 全天审 #1 #2）：以每一 P 的真实结果为准——写成功的 P 回写进 catalog-data 里它自己那条（下面 adopt 才不会把旧星标当最新），
@@ -4112,7 +4141,7 @@ function renderEmpty() {
   const btn = (label, fn) => { const b = actions().createEl('button', { text: label }); b.type = 'button'; b.onclick = fn; return b; };
   if (!items.length) {
     if (mobile) { text('还没有收藏。导入和同步要在电脑上做。'); return; }
-    text('还没有收藏：点标题旁的「+」导入网址，或登录后同步收藏');
+    text('还没有收藏。登录小红书同步过来，或粘贴一条链接先试试');
     btn('导入网址', async () => (await want('openImportModal'))?.openImportModal());
     btn('立即同步收藏', async () => (await want('syncNow'))?.syncNow());
     return;
@@ -4515,19 +4544,19 @@ function paintSync() {
   if (running) cell('同步中', run.text.replace('同步中', '').trim() || '…', 'lbc-sy-now', mobile || !devLog() ? null : () => openUpdated(), '点开看同步记录');
   else cell('下次同步', nx, 'lbc-sy-next', p ? () => openSyncSettings() : null, '改同步时间（设置 · 收藏与同步）');
   m.sec.dataset.state = running ? 'running' : stopped ? 'stopped' : 'idle';
-  const bar = b.createEl('div', { cls: 'lbc-sy-bar' }); const fill = bar.createEl('i');
+  const bar = running || (last && next > last) ? b.createEl('div', { cls: 'lbc-sy-bar' }) : null;
   const cap = b.createEl('div', { cls: 'lbc-sy-cap' });
   if (running) {
+    const fill = bar.createEl('i');
     const pv = p && typeof p.syncProgressView === 'function' ? p.syncProgressView(st) : null;
     if (run.pct == null) bar.classList.add('is-unknown'); else fill.style.width = (Math.round(run.pct * 1000) / 10) + '%';
     cap.createEl('span', { text: run.pct == null ? '同步中' : Math.round(run.pct * 100) + '%' });
     cap.createEl('span', { text: pv?.running ? (pv.eta || pv.phase || pv.today || '') : String(st.progress || st.message || '') });
-  } else if (last && next && next > last) {
-    const pct = Math.max(0, Math.min(1, (now - last) / (next - last)));
-    fill.style.width = (Math.round(pct * 1000) / 10) + '%';
-    cap.createEl('span', { text: Math.round(pct * 100) + '%' }); cap.createEl('span', { text: leftText(next - now) });
   } else {
-    cap.createEl('span', { text: '' });
+    // 1220 作者：进度条留着，左边写「已等几 / 共几小时」，不写百分比（28% 看着像同步没做完）
+    if (bar) bar.createEl('i').style.width = Math.max(0, Math.min(100, Math.round((now - last) / (next - last) * 1000) / 10)) + '%';
+    const hours = ms => Math.max(0, Math.round(ms / 3600000));
+    cap.createEl('span', { text: bar ? `已等 ${Math.min(hours(now - last), hours(next - last))} / ${hours(next - last)} 小时` : '' });
     cap.createEl('span', { text: !p ? '' : !schedule && !scheduleErr ? '正在读同步计划…' : next ? leftText(next - now) : '没有下次' });
   }
   // 1027b 作者：同步时间在这里就能改——点「每天 18:00 · 改」在块里展开同一个同步时间编辑器（schedule-ui，和设置页同一处），再点收起
@@ -4652,7 +4681,7 @@ function paintSyncBili(m) {
     row('失败', `${v.failed} 条`);
     if (v.interrupted) row('中断', `${v.interrupted} 条`);
     else if (v.notReached) row('没轮到', `${v.notReached} 条`);
-    if (v.unconfirmed) row('待确认', `${v.unconfirmed} 条`);
+    // 1220 作者「待确认不知所云」：只拿到编号的收藏会自己补下，没有要她做的事，这里不列（同步记录里照写）
     if (v.waiting) {
       const wLabel = v.longN && v.multiP ? '待选视频' : v.longN ? '超长待选' : '多 P 待选';
       row(wLabel, `${v.waiting} 条`, go ? () => openBiliPending() : null, 'bili-pending');
@@ -6168,10 +6197,13 @@ function paintStickyTop() {
   // 1026：搜索框离页头顶多远按两个框的位置差量（页头里分了几块，offsetTop 的参照会变）
   stickyHide = narrow() && top.contains(searchBox) ? Math.max(0, Math.round((searchBox.getBoundingClientRect?.().top || 0) - (top.getBoundingClientRect?.().top || 0)) - 8) : 0;
   // 先读后写（RELEASE-BAR §2 首开）：工具条宽度、分类行放不放得下在这一次排版里一起量，写放在最后，不多触发整页重排
-  const tw = Math.round(Number(tools.offsetWidth) || 0), catWrap = catWrapWanted(), topW = Number(top.clientWidth) || 0;
+  // 工具条退成单独一行时会撑满整行，宽度要按里面的按钮量，不然变宽了也回不到同一排
+  const tb = top.classList.contains('is-tools-static') ? [...(tools.children || [])].map(c => c.getBoundingClientRect?.()).filter(r => r && r.width > 0) : [];
+  const tw = Math.round(tb.length ? Math.max(...tb.map(r => r.right)) - Math.min(...tb.map(r => r.left)) : Number(tools.offsetWidth) || 0), catWrap = catWrapWanted(), topW = Number(top.clientWidth) || 0;
   // 1027「编排 / 管理」：吸顶区第一块是标题、够宽、不在编排 → 钉在右上角（标题两边让出它的宽度）；否则退成最上面一行
   const firstMod = (() => { for (const r of top.children || []) { if (!r.classList?.contains('lbc-row') || r.hidden) continue; for (const c of r.children || []) { if (c.hidden) continue; for (const m of c.children || []) if (m.classList?.contains('lbc-m') && !m.classList.contains('is-gone')) return m.dataset?.m || ''; } } return ''; })();
-  const toolsStatic = narrow() || arranging || firstMod !== 'title' || (topW > 0 && topW < 760);
+  // 1221 作者「这个位置应该和上面那个齐平」：只要标题和右边按钮放得下就同一排；300 = 标题默认大小要的宽度（更窄时字号自己会收）
+  const toolsStatic = mobile || arranging || firstMod !== 'title' || (topW || pageViewW()) < (tw || 176) + 300;
   const v = pad + stickyHide ? `${-(pad + stickyHide)}px` : '0px';
   if (top.style.top !== v) top.style.top = v;
   if (arrangeTray) { const tv = pad ? `${-pad}px` : '0px'; if (wrap.style.getPropertyValue('--lbc-tray-top') !== tv) wrap.style.setProperty('--lbc-tray-top', tv); }

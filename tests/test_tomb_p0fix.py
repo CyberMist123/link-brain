@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-import shutil
+import os
 import threading
 from pathlib import Path
 
@@ -13,8 +13,8 @@ from test_tomb_p0_1024 import ITEM_ID, NOTE_ID, _ingested, _jsonl, vault  # noqa
 
 
 def _crash_on_object_move(monkeypatch, obj):
-    real_move = shutil.move
-    monkeypatch.setattr(remove.shutil, "move",
+    real_move = os.rename
+    monkeypatch.setattr(remove.os, "rename",
                         lambda s, d: (_ for _ in ()).throw(OSError("被占用")) if Path(s) == obj else real_move(s, d))
     return real_move
 
@@ -29,7 +29,7 @@ def test_purge_pending_delete_finishes_delete_first(vault, monkeypatch):
     real_move = _crash_on_object_move(monkeypatch, obj)
     remove.delete_items([ITEM_ID])
     assert obj.is_dir()
-    monkeypatch.setattr(remove.shutil, "move", real_move)
+    monkeypatch.setattr(remove.os, "rename", real_move)
     conn = index_mod.connect()
     try:
         assert remove.purge_item(conn, ITEM_ID)["status"] == "purged"

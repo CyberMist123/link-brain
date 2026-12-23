@@ -187,6 +187,9 @@ async function a5() {
   const cases = [
     [err('问答模型还没配好', { kind: 'config', code: 'SKIPPED.NOT_CONFIGURED' }), '问答还没配 AI（归档、浏览、搜索不受影响）', ['去设置', '重试', '改一下再问']],
     [err('AI 回答失败：401', { kind: 'api', code: 'NEEDS_HUMAN.AUTH_FAILED', detail: '401' }), 'AI 接口拒绝了这把 key：401', ['去设置', '重试', '改一下再问']],
+    // 1223：后端那句已说全（哪把 key、从哪来），不再叠一遍「接口拒绝了这把 key：接口拒绝了 key…」
+    [err('AI 回答失败：401', { kind: 'api', code: 'NEEDS_HUMAN.AUTH_FAILED', detail: '接口拒绝了 key（HTTP 401）：到设置里检查或换一个（这把 key 尾号 9421，取自密钥文件「k.csv」的「ds」项）' }),
+      '接口拒绝了 key（HTTP 401）：到设置里检查或换一个（这把 key 尾号 9421，取自密钥文件「k.csv」的「ds」项）', ['去设置', '重试', '改一下再问']],
     [err('问答进程断开了：ValueError: x', { kind: 'crash' }), '问答进程断开了：ValueError: x', ['重试', '改一下再问']],
   ];
   for (const [e, text, btns] of cases) {

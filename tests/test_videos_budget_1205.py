@@ -38,6 +38,7 @@ def two_videos(monkeypatch):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE objects(item_id, source, source_id, kind)")
+    conn.execute("CREATE TABLE tombstones(source, source_id)")
     conn.execute("INSERT INTO objects VALUES('xhs-old','xiaohongshu','old','video')")
     conn.execute("INSERT INTO objects VALUES('xhs-new','xiaohongshu','new','video')")
     monkeypatch.setattr(videos.index, "connect", lambda: _NoClose(conn))

@@ -24,6 +24,7 @@ import os
 import random
 import re
 import shutil
+import tempfile
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -141,14 +142,17 @@ def acquire(source_key: str, source_id: str, *, doc_id: str, name: str, xsec_tok
     """
     from ...pdftext import convert_object_attachments
 
-    object_dir = storage.object_dir(source_key, source_id)
-    staging = object_dir / ".attachment-staging"
+    epoch = storage.object_epoch(source_key, source_id)
     last_error = ""
     for attempt in range(1, (tries or TRIES) + 1):
         if not shared._fits(budget_left, attempt_cost(attempt)):
             raise shared.AttachmentDeferred(f"时间预算不够再开附件页了（{name}），下次接着下"
                                      + (f"；前一次：{last_error}" if last_error else ""))
         _pace(attempt)
+        if storage.object_epoch(source_key, source_id) != epoch:
+            raise storage.ObjectGone(source_key, source_id)
+        # 浏览器等待期间条目可能被删除，下载目录不能位于条目之内。
+        staging = Path(tempfile.mkdtemp(prefix="lb-download-"))
         try:
             try:
                 got = fetch_bytes(doc_id=doc_id, note_id=source_id, xsec_token=xsec_token,
@@ -161,11 +165,14 @@ def acquire(source_key: str, source_id: str, *, doc_id: str, name: str, xsec_tok
                 from . import restricted
                 restricted.clear(source_id, why="附件页打开了这篇")
             shared._check_file(got)
-            out = shared.manual_attach(source_key, source_id, str(got), doc_id, origin="auto")
-            record = next(r for r in shared.load_downloaded(source_key, source_id).values() if r.get("file") == out["file"])
+            with storage.write_back(source_key, source_id, epoch=epoch):
+                out = shared.manual_attach(source_key, source_id, str(got), doc_id, origin="auto")
+                record = next(r for r in shared.load_downloaded(source_key, source_id).values() if r.get("file") == out["file"])
             try:
                 bad = [r for r in convert_object_attachments(source_key, source_id)
                        if r["doc_id"] == record["doc_id"] and r["status"] == "failed"]
+            except storage.ObjectGone:
+                raise
             except Exception as exc:  # noqa: BLE001 - 转换出意外也不该让已下好的字节作废
                 bad = [{"note": errtext(exc)}]
                 next_at = shared.mark_conversion(source_key, source_id, record["doc_id"], bad[0]["note"],

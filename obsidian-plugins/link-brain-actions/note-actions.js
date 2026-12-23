@@ -1,7 +1,7 @@
 // note-actions.js — 批次 D · L3 笔记页动作（插件 onload 里 require(...)(obsidian, plugin).attach()，实例在 plugin.noteActions）：
 //   N2  笔记样式挂到 document.head（note.css，和 link_brain/assets/link-brain.css 逐字节相同；css-change 后挪到最后，片段旧了也盖不掉新规则）
 //       + body.lb-actions-on（桌面插件开着才显示「现在抓」、可点的标签这些入口）
-//   N8 / N14 评论区「现在抓全部评论 / 现在抓」→ 确认后 plugin.fetchAllComments(file)
+//   N8 / N14 评论区「现在抓全部评论 / 现在抓」→ plugin.fetchAllComments(file)
 //   1011 评论区顶上「这篇在小红书网页版要验证才能看」的「打开验证」→ plugin.openNoteVerify(itemId)（开读取服务的验证窗口到这篇）
 //   N9  正文标签（原帖话题）点了 → plugin.pendingCatalogQuery='#标签' → 同一窗格开目录（Ctrl 开新标签）→ 'link-brain:catalog-query'
 //   N10 阅读视图选中正文 / 评论文字右键「划重点 / 取消重点」（只走 <mark>，先乐观包上、没写上的退回）
@@ -66,6 +66,19 @@ class NoteActions {
       this.plugin.registerDomEvent(D, 'click', (e) => this.onClick(e));
       this.plugin.registerDomEvent(D, 'keydown', (e) => this.onKey(e));
       this.plugin.registerDomEvent(D, 'contextmenu', (e) => this.onContextMenu(e), true);
+      // 1221：选中正文松手就出「划重点 / 复制」小条，不用先知道右键里有
+      const onUp = (e) => { if (e.button !== 0) return; clearTimeout(this.offerTimer); this.offerTimer = setTimeout(() => this.offerHighlight(e.target), 10); };
+      const onDown = (e) => { if (!(e.target && e.target.closest && e.target.closest('.lb-hl-pop'))) this.closeMarkPop(); };
+      this.plugin.registerDomEvent(D, 'mouseup', onUp);
+      const w0 = this.app && this.app.workspace;
+      if (w0 && typeof w0.on === 'function' && typeof this.plugin.registerEvent === 'function') {
+        const pops = new Set();   // 弹出窗口：关掉时连监听一起摘
+        const drop = doc => { pops.delete(doc); try { doc.removeEventListener('mouseup', onUp); doc.removeEventListener('mousedown', onDown); } catch {} clearTimeout(this.offerTimer); if (this.markPopDoc === doc) this.closeMarkPop(); };
+        this.plugin.registerEvent(w0.on('window-open', (_w, win) => { const doc = win && win.document; if (!doc || pops.has(doc)) return; pops.add(doc); doc.addEventListener('mouseup', onUp); doc.addEventListener('mousedown', onDown); }));
+        this.plugin.registerEvent(w0.on('window-close', (_w, win) => { const doc = win && win.document; if (doc && pops.has(doc)) drop(doc); }));
+        this.plugin.register?.(() => { for (const doc of [...pops]) drop(doc); });
+      }
+      this.plugin.register?.(() => { clearTimeout(this.offerTimer); this.closeMarkPop(); });
     }
     const ws = this.app && this.app.workspace;
     if (ws && typeof ws.on === 'function' && typeof this.plugin.registerEvent === 'function') {
@@ -169,7 +182,6 @@ class NoteActions {
     if (!file) { this.notify('没找到这篇笔记'); return; }
     if (this.plugin.running) { this.notify(`正在${this.plugin.running}，完成后再点`); return; }
     // 1026：抓过一遍还没齐的，按钮是「接着补抓」——后端只补没齐的（没翻到底从停下那页往后翻 / 只展开缺回复的楼），不整篇重来
-    // 1217 作者「抓之前要二次确认」：以前是右下角一条带按钮的提示（容易当成普通通知）；现在由 fetchAllComments 弹确认框（这会开页面、用号）
     const resume = /接着补抓/.test(String((el && el.textContent) || ''));
     const r = this.plugin.fetchAllComments(file, { resume });
     if (r && typeof r.catch === 'function') r.catch(err => { console.error('[lb] 抓评论没开始', err); this.notify('抓评论没开始：' + ((err && err.message) || err)); });
@@ -234,6 +246,7 @@ class NoteActions {
   // ── N17 ──
   // 1102：批注块由插件自己画（```lb-page），不再要 Dataview；只有这篇还是旧的 dataviewjs 批注块、Dataview 又不可用时提示一次刷新目录
   onFileOpen(file) {
+    clearTimeout(this.offerTimer); this.closeMarkPop();   // 换了一篇：上一篇的小条不留
     if (!this.itemIdOf(file)) return;
     try { const r = typeof this.plugin.legacyPageHint === 'function' ? this.plugin.legacyPageHint(file) : null; if (r && typeof r.catch === 'function') r.catch(() => {}); }
     catch (e) { console.error('[lb] 旧格式提示没做', e); }
@@ -241,8 +254,8 @@ class NoteActions {
 
   // ── N10 划重点 ──
   // 选区（在某篇归档笔记阅读视图的 .lb-scroll 里）→ {scroll, leaf, file, itemId, range, phrases:[{text, node, start, end}], mark}
-  selectionContext(target = null) {
-    const D = this.doc();
+  selectionContext(target = null, doc = null) {
+    const D = doc || this.doc();
     if (!D) return null;
     const sel = typeof D.getSelection === 'function' ? D.getSelection() : (typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null);
     const range = sel && sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
@@ -286,6 +299,38 @@ class NoteActions {
     }
     menu.showAtMouseEvent(e);
   }
+  offerHighlight(target) {
+    const D = (target && target.ownerDocument) || this.doc();   // 弹出窗口里的笔记用它自己的 document
+    if (!D || !D.body || (target && target.closest && target.closest('.lb-hl-pop'))) return null;
+    const sel = D.defaultView && D.defaultView.getSelection ? D.defaultView.getSelection() : null;
+    if (!sel || sel.isCollapsed || !String(sel).trim()) return null;
+    const ctx = this.selectionContext(null, D);
+    if (!ctx || !ctx.phrases.length) return null;
+    this.closeMarkPop();
+    const pop = D.createElement('div');
+    pop.className = 'lb-hl-pop';
+    pop.setAttribute('role', 'toolbar');
+    pop.setAttribute('aria-label', '选中的文字');
+    const add = (text, run) => {
+      const b = D.createElement('button');
+      b.type = 'button'; b.className = 'lb-hl-act'; b.textContent = text;
+      b.onmousedown = ev => ev.preventDefault?.();   // 别让按下去把选区清掉
+      b.onclick = ev => { ev.stopPropagation?.(); this.closeMarkPop(); run(); };
+      pop.appendChild(b);
+    };
+    add('划重点', () => { if (!ctx.leaf || !ctx.leaf.view || ctx.leaf.view.file === ctx.file) this.highlight(ctx); });
+    add('复制', () => { try { navigator.clipboard.writeText(String(ctx.range.toString())); } catch {} });
+    D.body.appendChild(pop);
+    try {
+      const r = ctx.range.getBoundingClientRect(), w = pop.offsetWidth || 120, h = pop.offsetHeight || 32;
+      pop.style.left = Math.max(8, Math.min(D.defaultView.innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+      pop.style.top = (r.top - h - 8 > 8 ? r.top - h - 8 : r.bottom + 8) + 'px';
+    } catch {}
+    this.markPop = pop; this.markPopDoc = D;
+    this.markPopKey = ev => { if (ev && ev.key === 'Escape') { ev.stopPropagation?.(); this.closeMarkPop(); } };
+    try { D.addEventListener('keydown', this.markPopKey, true); } catch {}
+    return pop;
+  }
   // 点一下已划的重点：贴着它出一个小条（五个色点 + 取消），点别处 / Esc 关
   openMarkPop(ctx) {
     const D = this.doc(); if (!D || !D.body) return null;
@@ -318,7 +363,7 @@ class NoteActions {
     return pop;
   }
   closeMarkPop() {
-    const D = this.doc();
+    const D = this.markPopDoc || this.doc(); this.markPopDoc = null;
     try { this.markPop && this.markPop.remove(); } catch {}
     this.markPop = null;
     if (this.markPopKey && D) { try { D.removeEventListener('keydown', this.markPopKey, true); } catch {} }

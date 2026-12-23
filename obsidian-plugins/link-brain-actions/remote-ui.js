@@ -35,9 +35,17 @@ const WEB_STEPS = {
 };
 
 // 「复制接入说明」：连接地址 + 两家几步（和上面 WEB_STEPS 同一份；口令本身不进剪贴板）
+function scopeLabel(scope) {
+  const granted = (scope ?? 'read').split(' ');
+  if (!scope && scope !== undefined) return '暂无有效授权';
+  const extra = [];
+  if (granted.includes('edit')) extra.push('可编辑主题和选集');
+  if (granted.includes('model')) extra.push('可用模型（可能收费）');
+  return extra.length ? extra.join(' · ') : '只读';
+}
 function webGuideText(url) {
   const list = a => a.map((x, k) => `${k + 1}. ${x}`).join('\n');
-  return ['LWA 收藏库（MCP，只读：能搜、能读、能看图，不能改也不能删）',
+  return ['LWA 收藏库（远程 MCP 默认只读，可分别授权编辑主题与选集、使用模型）',
     '连接地址：' + (url || '还没填网址——先在 LWA 设置「CLI 与外接 MCP → 网页端」里填'),
     '', ...CLIENTS.filter(c => c[2] === 'web').flatMap(([id, name]) => [name + '：', list(WEB_STEPS[id]), '']),
     '用的时候说「在我的收藏里搜……」。'].join('\n');
@@ -102,8 +110,7 @@ module.exports = function remoteUI(obsidian, plugin) {
   let fresh = false;   // 这一刻内存里的 remote 段刚从磁盘读过并改好，下一次保存照它写
 
   async function syncFromDisk() {
-    let raw = null;
-    try { raw = await plugin.loadData(); } catch { raw = null; }
+    const raw = await plugin.loadData();
     plugin.settings.remote = normalizeRemote(raw && raw.remote);
     return plugin.settings.remote;
   }
@@ -286,13 +293,20 @@ module.exports = function remoteUI(obsidian, plugin) {
           redraw();
         });
       });
-      const tokSet = new Setting(box).setName('访问令牌（给不支持口令的软件）').setDesc('有的软件不会弹授权页、只能填一串令牌：在这里生成一个给它。');
+      const tokSet = new Setting(box).setName('访问令牌（给不支持口令的软件）').setDesc('默认只读。下方开关仅影响本次生成的令牌，不改变已有连接。');
       help(tokSet, '放进那个软件的「访问令牌」一格（有的软件叫 Authorization 请求头：Bearer <令牌>）。');
-      let label = '';
+      let label = '', edit = false, model = false;
+      new Setting(box).setName('新令牌可编辑主题和选集').setDesc('可新建、修改或删除主题，保存或覆盖选集。不能删除收藏原文。')
+        .addToggle(t => t.setValue(false).onChange(v => { edit = v; }));
+      new Setting(box).setName('新令牌可调用模型').setDesc('问收藏、语义检索和主题扩词可能产生费用。两个开关都关闭时只读。')
+        .addToggle(t => t.setValue(false).onChange(v => { model = v; }));
       tokSet.addText(t => t.setPlaceholder('备注（可选）').onChange(v => label = v));
       tokSet.addButton(b => b.setButtonText('生成（只显示一次）').onClick(async () => {
         b.setDisabled(true);
-        const res = await act(['token', 'new', '--label', label || '访问令牌'], '没生成出来');
+        const args = ['token', 'new', '--label', label || '访问令牌'];
+        if (edit) args.push('--allow-edit');
+        if (model) args.push('--allow-model');
+        const res = await act(args, '没生成出来');
         b.setDisabled(false);
         if (res.ok && res.token) showToken(res.token);
         redraw();
@@ -320,7 +334,7 @@ module.exports = function remoteUI(obsidian, plugin) {
         taskLine.setText('后台服务：计划任务 ' + (t.name || 'LwaMcp') + (t.registered ? '（' + (t.state || '已注册') + (t.last_run ? '，上次启动 ' + fmtTime(t.last_run) : '') + '）' : t.supported === false ? '（不是 Windows：要手动启动）' : '（还没注册）')
           + ' · 设置文件 ' + (j.settings_path || ''));
         for (const p of (j.auth || {}).personal || []) new Setting(tokBox).setName('　' + (p.label || '访问令牌'))
-          .setDesc('生成于 ' + fmtTime(p.created) + (p.last_used ? ' · 最近用过 ' + fmtTime(p.last_used) : ' · 还没用过'))
+          .setDesc(scopeLabel(p.scope) + ' · 生成于 ' + fmtTime(p.created) + (p.last_used ? ' · 最近用过 ' + fmtTime(p.last_used) : ' · 还没用过'))
           .addButton(b => b.setButtonText('作废').onClick(async () => {
             const res = await act(['token', 'revoke', p.id], '没作废');
             if (res.ok) new Notice('已作废「' + (p.label || '访问令牌') + '」');
@@ -393,7 +407,7 @@ module.exports = function remoteUI(obsidian, plugin) {
           main.lbState = st;
           if (status && status.unreadable) fail(st, '', new Error(status.error || ''), async () => { status = null; redraw(); await loadStatus(); redraw(); });
           if (status && status.state === 'error') st.addClass?.('mod-warning');
-          if (!r.enabled) { web.createDiv({ cls: 'setting-item-description', text: '打开右上角的开关，再填你的网址和口令；ChatGPT、claude.ai 网页版和手机 App 就能读收藏（只读）。' }); return; }
+          if (!r.enabled) { web.createDiv({ cls: 'setting-item-description', text: '打开右上角的开关并填写网址和口令后，远程连接默认只读。编辑主题与选集、使用模型需分别授权。' }); return; }
         } else {
           const svc = new Setting(web).setName('远程访问').setDesc(statusText());
           svc.settingEl.addClass('lb-remote-svc');
@@ -476,7 +490,7 @@ module.exports = function remoteUI(obsidian, plugin) {
         if (clients.length) {
           web.createDiv({ cls: 'setting-item-name lb-remote-sub', text: '已经连上的网页版' });
           for (const c of clients) new Setting(web).setName('　' + c.name)
-            .setDesc('连上于 ' + fmtTime(c.connected_at) + (c.last_used ? ' · 最近用过 ' + fmtTime(c.last_used) : ''))
+            .setDesc(scopeLabel(c.scope) + ' · 连上于 ' + fmtTime(c.connected_at) + (c.last_used ? ' · 最近用过 ' + fmtTime(c.last_used) : ''))
             .addButton(b => b.setButtonText('断开').onClick(() => confirmModal('断开「' + c.name + '」？', '它马上就连不上了，要重新授权才能再连。', '断开', async () => {
               const res = await act(['client', 'revoke', c.id], '没断开');
               if (res.ok) new Notice('已断开「' + c.name + '」');

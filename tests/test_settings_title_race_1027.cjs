@@ -35,6 +35,27 @@ function makePlugin(saved, { readDelays = [] } = {}) {
 }
 
 (async () => {
+  {
+    const p = makePlugin({ models: [{name:'first',model:'a'}, {name:'second',model:'b'}] });
+    const disk = p.disk(); disk.models[1].model = 'external';
+    p.writeDisk(disk); p.settings.models[0].model = 'here';
+    await p.saveSettings();
+    assert.deepEqual(p.disk().models.map(x => x.model), ['here','external']);
+    const old = {sync:{enabled:true}};
+    p.snapDisk(old); p.settings=Plugin.__merge(old);
+    p.writeDisk({sync:{enabled:false}}); await p.saveSettings();
+    assert.equal(p.disk().sync.enabled,false);
+    const remote = {enabled:true, folders:['@xhs']};
+    const q = makePlugin({remote});
+    q.loadData=async()=>{throw Error('temporary read error')};
+    await assert.rejects(q.saveSettings(), /temporary read error/);
+    assert.deepEqual(q.disk().remote, remote);
+    const features = {...p.settings.features};
+    p.saveData=async()=>{throw Error('read-only')};
+    await assert.rejects(p.setFeature('bilibili',true));
+    assert.equal(p.settings.features?.bilibili,features.bilibili);
+  }
+
   // —— 1. 改标题 + 同时另一次保存（比如目录页防抖存列数）——
   {
     // 第 1 次读（改标题那次）5ms 交回；第 2 次读（另一次保存）在写盘之前就开始读、30ms 后才交回；之后的回读不延迟

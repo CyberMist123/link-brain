@@ -127,8 +127,9 @@ async function run() {
     assert.strictEqual(l1.view.getViewType(), 'link-brain-agent-view');
     assert.strictEqual(l1.view.getDisplayText(), '合成笔记甲 · 机读版');
     assert.strictEqual(l1.view.contentEl.style.userSelect, 'text');
-    assert.ok(l1.view.contentEl.textContent.includes('只读 · 机读版'));
+    assert.ok(l1.view.contentEl.textContent.includes('机读版'));
     assert.ok(l1.view.contentEl.textContent.includes('正文内容甲'));
+    assert.deepStrictEqual(l1.view.contentEl.querySelectorAll('.lb-agent-head button').map(b => b.textContent), ['复制文字', '导出']);
 
     // 打开第二篇：不传 title 时自动从 H1 提取，同时保留两个标签页
     const l2 = await env.mod.openAgentView('._archive/bilibili/BV1synth01/derived/agent.md');

@@ -29,7 +29,7 @@ const BOARD_MD = `# 多 agent 群聊项目陈列
 - **四个 AI 的群** —— 帖里：只有截图，没给项目；借鉴：群公告当共享记忆的思路[来源5]
 ## 记忆与会话
 - **群聊 session 管理** · 看原帖 —— 帖里：每个 AI 一份 session，群消息按需分发；借鉴：分发规则[来源6]
-- **群公告记忆** · 看原帖 —— 帖里：拿群公告当共享记忆，作者说「省掉一半 token」；借鉴：公告模板 ![[_archive/xiaohongshu/p6/raw/v0001/assets/comment-c3-001.webp|配图]][来源6]
+- **群公告记忆** · 看原帖 —— 帖里：拿群公告当共享记忆，作者说「省掉一半 token」[来源6 段1]；借鉴：评论区回答「纯好笑的话」[来源6 段2] ![[_archive/xiaohongshu/p6/raw/v0001/assets/comment-c3-001.webp|配图]][来源6]
 ## 评论区还提到
 - **无聊斋** —— 帖里：评论区回答纯好笑时第一个被推[来源6]
 - **正经叭叭** —— 帖里：同上，评论区点名[来源6]
@@ -52,7 +52,7 @@ const pluginBody = (p, app, W, BOARD_MD, IDS) => {
     const slide = n => `<figure class="lb-slide" style="flex:none;width:200px;margin:0"><img src="app://x/_archive/xiaohongshu/${id}/raw/v0001/assets/image-00${n}.webp?7" style="width:200px;height:120px"></figure>`;
     box.innerHTML = `<div class="lb-note"><div class="lb-carousel" style="display:flex;overflow-x:auto;width:200px">${slide(1)}${slide(2)}</div>`
       + `<div class="lb-body"><p>开头的铺垫话，和哪一条都不沾。</p><p>第一句先说背景，讲作者为什么想做这个项目。拿群公告当共享记忆，作者实测能省掉一半 token。最后一句讲别的事情，是和这条无关的收尾。</p></div>`
-      + `<details><summary>评论</summary><div class="lb-comment-text">纯好笑的话无聊斋第一，正经叭叭也行</div></details></div>`;
+      + `<details><summary>评论</summary><article data-cid="c1"><div class="lb-comment-text">评论区回答「纯好笑的话」</div></article><img class="lb-comment-image" src="app://x/_archive/xiaohongshu/p6/raw/v0001/assets/comment-c3-001.webp"><article data-cid="c2"><div class="lb-comment-text">纯好笑的话无聊斋第一，正经叭叭也行</div></article></details></div>`;
     lb.reader = { view: { containerEl: box } };
     return Promise.resolve();
   };
@@ -62,7 +62,7 @@ const pluginBody = (p, app, W, BOARD_MD, IDS) => {
   p.warmAnswerWorker = () => false;
   p.stopArchiveAnswer = () => 1;
   const src = (id, n) => ({ id, citation: n, title: '来源帖 ' + id, note: 'Web/Xiaohongshu/' + id + '.md', tier: 'primary',
-    cover: `_archive/xiaohongshu/${id}/raw/v0001/assets/cover-001.webp`, excerpts: [{ field: 'body', text: id + ' 正文' }] });
+    cover: `_archive/xiaohongshu/${id}/raw/v0001/assets/cover-001.webp`, excerpts: [{ field: 'body', seg: 1, text: id + ' 正文' }, { field: 'comments', seg: 2, text: '纯好笑的话', comment_labels: ['c2'] }] });
   p.answerArchive = req => {
     lb.asks.push(req.question);
     if (/普通/.test(req.question)) return Promise.resolve({ status: 'ok', mode: 'direct', skill: 'wiki', layout: 'board', markdown: '收藏里只有一篇讲这个[来源1]，没法分类陈列。', sources: [src('p1', 1)], related: [] });
@@ -99,6 +99,10 @@ const ask = async (page, S, text, wait = 150) => { await page.click('.lbchat-sea
     assert.equal(await page.evaluate(() => window.lb.asks[0]), '/报告 多agent群聊 帮我整理成 wiki', '报告档：问题前加 /报告 发给后端');
     assert.equal(await page.locator('.lbchat-user .lbchat-qmark', { hasText: '报告' }).count(), 1, '用户那一问标「报告」');
     assert.equal(await page.locator('.lbchat-user').first().evaluate(e => e.textContent.includes('/报告')), false, '气泡里不显示标记');
+    await page.setViewportSize({ width: 470, height: 720 }); await S.settle(60);
+    const input = await page.locator('.lbchat-search').boundingBox();
+    assert.ok(input.width > 150 && input.y + input.height <= 720, '缩窄后输入框仍可见');
+    await page.setViewportSize({ width: 1280, height: 1000 }); await S.settle(60);
     assert.equal(await page.locator('.lbboard').count(), 1, '陈列版渲染出来');
     assert.equal(await page.locator('.lbboard-title').textContent(), '多 agent 群聊项目陈列');
     // 1020 作者：先看这几个里同一篇的合成一张卡（Raven 和 Raven 角色表都出自 p1）
@@ -155,6 +159,10 @@ const ask = async (page, S, text, wait = 150) => { await page.click('.lbchat-sea
     assert.deepEqual(await page.evaluate(n => window.lb.opened.slice(n), nOpen), ['Web/Xiaohongshu/p1.md']);
     // 点「帖里」那段字 → 打开原帖并跳到那一处：正文段落（引号原话）、收起的评论（名字，自动展开）、图片（agent.md 里第 2 张的识别文字有名字 → 第 2 张）
     const hit = () => page.evaluate(() => { const e = document.querySelector('#fake-reader .lb-evidence-hit'); return e ? (e.tagName === 'IMG' ? 'img:' + e.getAttribute('src').replace(/^.*\//, '').replace(/\?.*$/, '') : e.textContent.slice(0, 12)) : null; });
+    await own.locator('.lbboard-cover').click(); await S.settle(100);
+    assert.equal(await page.locator('#fake-reader details[open] .lb-comment-image.lb-evidence-hit').count(), 1);
+    await own.locator('.is-why').click(); await S.settle(100);
+    assert.equal(await page.locator('#fake-reader details[open] [data-cid=c2] .lb-comment-text.lb-evidence-hit').count(), 1);
     await page.locator('.lbboard-row', { hasText: '群公告记忆' }).locator('.lbboard-text').first().click(); await S.settle(250);
     assert.equal(await hit(), '拿群公告当共享记忆，作者', '长段落只标那一句');
     assert.equal(await page.evaluate(() => document.querySelector('#fake-reader .lb-locate-mark')?.textContent), '拿群公告当共享记忆，作者实测能省掉一半 token。');

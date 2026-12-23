@@ -8,7 +8,7 @@
 
 const archiveLayout = require('./archive-layout.js');
 
-const MEDIA_SELECTOR = 'img, video, audio, source';
+const MEDIA_SELECTOR = 'img, video, audio, source, .internal-embed[src]';
 const MEDIA_ATTRS = ['src', 'poster'];
 const SKIP_PROTO_RE = /^(?:https?:|data:|blob:|capacitor:)/i;
 const OBSIDIAN_APP_RE = /^app:\/\/obsidian\.md\/(.+)$/i;
@@ -72,6 +72,20 @@ function rewriteContainer(el, sourcePath, adapter) {
 
   for (const node of nodes) {
     if (!node || typeof node.getAttribute !== 'function') continue;
+    // ![[._archive/...|110]] 按库根寻址。隐藏文件没进索引，宿主只留下 embed 占位。
+    if (node.classList?.contains('internal-embed')) {
+      const [path, size] = (node.getAttribute('src') || '').split('|');
+      const rel = normalizePosix(path);
+      if (!rel || !/(^|\/)\._archive\/.+\/raw\/v\d+\/assets\/[^/]+\.(webp|png|jpe?g|gif)$/i.test(rel)) continue;
+      const img = node.ownerDocument.createElement('img');
+      img.setAttribute('src', adapter.getResourcePath(rel));
+      const width = node.getAttribute('width') || size || node.getAttribute('alt');
+      if (/^\d+$/.test(width)) img.setAttribute('width', width);
+      node.parentNode.insertBefore(img, node);
+      node.remove();
+      changed++;
+      continue;
+    }
     for (const key of MEDIA_ATTRS) {
       const val = node.getAttribute(key);
       if (!val) continue;
@@ -114,7 +128,7 @@ function attrNeedsCheck(val) {
 function nodeHasCandidateMedia(n) {
   if (!n || n.nodeType !== 1) return false;
   const tag = String(n.tagName || '').toUpperCase();
-  if (tag === 'IMG' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') {
+  if (n.classList?.contains('internal-embed') || tag === 'IMG' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') {
     return MEDIA_ATTRS.some(k => attrNeedsCheck(n.getAttribute && n.getAttribute(k)));
   }
   if (typeof n.querySelectorAll === 'function') {

@@ -347,6 +347,15 @@ function withNotesLock(targetApp, file, fn) {
   return tracked;
 }
 
+// 收藏由后台整份读改写 notes.json：跑的时候把这几篇的锁都占住，别和发弹幕 / 写批注互相盖掉。几把锁在同一拍里排队，不会互等
+async function withNotesLocks(targetApp, itemIds, fn) {
+  const files = [...new Set((itemIds || []).map(id => { const m = /^([a-z]+)-(.+)$/.exec(String(id)); return m ? `${{ xhs: 'xiaohongshu', bili: 'bilibili' }[m[1]] || m[1]}/${m[2]}/notes.json` : ''; }).filter(Boolean))];
+  let release; const hold = new Promise(r => { release = r; });
+  const got = files.map(f => new Promise(r => { withNotesLock(targetApp, f, () => { r(); return hold; }); }));
+  await Promise.all(got);
+  try { return await fn(); } finally { release(); }
+}
+
 async function readNotesDisk(adapter, file) {
   let raw = null;
   try {
@@ -1009,6 +1018,7 @@ function broadcast() {
 function destroyAll() { for (const c of [...live]) c.destroy(); xmlCache.clear(); }
 
 module.exports = {
+  withNotesLocks,
   attach, appendNoteDanmaku, previewSettings, PREVIEW_K_MIN, destroyAll, broadcast, normalizeSettings, parseXml, parseAdv, sourceIdOf, annotationItems, readNotes, Engine,
   controllers: live, DEFAULTS, AREAS, SPEEDS, NOTES_FILE, ANNOT_EVENT, ADV_MAX, AWAKE_MS, SCROLL_SEC, FIX_SEC, MAX_LIVE, estimateWidth, lowerBound, upperBound,
 };

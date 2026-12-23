@@ -289,7 +289,9 @@ def enqueue(entries: Iterable[Any], *, source: str = "") -> dict[str, Any]:
             else:
                 out["duplicate"].append(nid)
         counts = _counts(items)
-    return {**{k: len(v) for k, v in out.items()}, "ids": out, "pending": counts["pending"], "counts": counts}
+        failed_duplicates = [nid for nid in out["duplicate"] if items[nid]["status"] == "failed"]
+    return {**{k: len(v) for k, v in out.items()}, "ids": out, "failed_duplicates": failed_duplicates,
+            "pending": counts["pending"], "counts": counts}
 
 
 def check(note_ids: Iterable[Any]) -> dict[str, Any]:
@@ -325,10 +327,13 @@ def status() -> dict[str, Any]:
 # --------------------------------------------------------------------------- 选题
 
 def _eligible(q: dict[str, Any], now: datetime | None = None) -> list[dict[str, Any]]:
-    """这一趟能抓的：pending 按入队先后；之后是失败次数没满、离上次已过 RETRY_GAP_H 的 failed。"""
+    """这一趟能抓的：pending 里没抓过的先、抓失败过又被推回来的后（各按入队先后）；之后是失败次数没满、
+    离上次已过 RETRY_GAP_H 的 failed。
+    1222：旧坏篇被扩展再推一次就重回 pending，按入队时间排在新篇前面，连撞 FAIL_STREAK_STOP 篇就停，新篇一篇没动。"""
     now = now or _now()
     items = list(q["items"].values())
-    pending = sorted((i for i in items if i.get("status") == "pending"), key=lambda i: str(i.get("added_at") or ""))
+    pending = sorted((i for i in items if i.get("status") == "pending"),
+                     key=lambda i: (int(i.get("attempts") or 0) > 0, str(i.get("added_at") or "")))
     retry = []
     for i in items:
         if i.get("status") != "failed" or int(i.get("attempts") or 0) >= MAX_ATTEMPTS:
@@ -449,14 +454,14 @@ def run_queue(*, limit: int = DEFAULT_LIMIT, min_sleep: float = MIN_SLEEP, max_s
               sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
               uniform: Callable[[float, float], float] = random.uniform,
               fetch: Callable[[str], dict] | None = None, admit: Callable[[], tuple[str, str]] | None = None,
-              quota=None) -> dict[str, Any]:
+              quota=None, completed: list | None = None) -> dict[str, Any]:
     """消费队列一趟（单例）。返回 outcome 形状的 dict，`exit` = 退出码（0 / 1 / 5）。"""
     fetch = fetch or fetch_one
     admit = admit or admission
     lo, hi = sorted((max(0.0, float(min_sleep)), max(0.0, float(max_sleep))))
     started = clock()
     res: dict[str, Any] = {"fetched": 0, "new": 0, "done": 0, "failed_items": 0, "skipped_in_library": 0,
-                           "stopped": "", "items": [], "exit": EXIT_OK}
+                           "stopped": "", "items": completed if completed is not None else [], "exit": EXIT_OK}
 
     def finish(message: str, *, ok: bool = True, code: str = "", end_reason: str = "") -> dict[str, Any]:
         q = load()
@@ -719,17 +724,22 @@ def run(args) -> int:
                                                  f"已在库 {got['in_library']} 篇，不收 {got['invalid']} 篇"))
         return EXIT_OK
     if cmd == "run":
-        got = run_queue(limit=args.limit, min_sleep=args.min_sleep, max_sleep=args.max_sleep,
-                        budget_min=args.budget_min, daily=args.daily_limit, dry_run=args.dry_run)
-        code = int(got.pop("exit", EXIT_OK))
-        if got["items"]:
-            with contextlib.suppress(Exception):
-                from . import catch
-                catch._log_import(got, via="queue")   # 同步记录：夜跑里并进当晚那行，白天单开一行「手动导入」
-            if got["new"] and not os.environ.get("LINK_BRAIN_DEFER_CATALOG"):
+        # 取消会直接跳到 CLI 的异常处理，先把已落盘的条目交给同步记录与目录。
+        completed = []
+        try:
+            got = run_queue(limit=args.limit, min_sleep=args.min_sleep, max_sleep=args.max_sleep,
+                            budget_min=args.budget_min, daily=args.daily_limit, dry_run=args.dry_run,
+                            completed=completed)
+        finally:
+            if completed:
                 with contextlib.suppress(Exception):
-                    from .catalog import ensure_fresh
-                    ensure_fresh(wait_s=60)
+                    from . import catch
+                    catch._log_import({"items": completed}, via="queue")
+                if any(i["status"] == "new" for i in completed) and not os.environ.get("LINK_BRAIN_DEFER_CATALOG"):
+                    with contextlib.suppress(Exception):
+                        from .catalog import ensure_fresh
+                        ensure_fresh(wait_s=60)
+        code = int(got.pop("exit", EXIT_OK))
         args.command_result = got
         print(got["message"], file=sys.stderr)
         dump_json(got)

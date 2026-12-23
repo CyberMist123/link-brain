@@ -60,13 +60,13 @@ def test_authenticate_kinds_and_revocation(tmp_path):
     s = store.AuthStore(tmp_path)
     tok = s.new_personal("")["token"]                    # 空标签 → 默认名
     ident = s.authenticate(tok)
-    assert ident == {"kind": "personal", "id": ident["id"], "label": "访问令牌"}
+    assert ident == {"kind": "personal", "id": ident["id"], "label": "访问令牌", "scope": "read"}
     assert s.authenticate("lbr_p_错的") is None and s.authenticate("garbage") is None
     assert s.authenticate("lbr_x_前缀不对") is None      # 只认 a/p 两类
     assert s.authenticate("lbr_a_" + "x" * 300) is None  # 超长直接拒
     reg = s.register_client("某客户端", [])
     access = s.issue_oauth(reg["client_id"])["access_token"]
-    assert s.authenticate(access) == {"kind": "oauth", "id": reg["client_id"], "label": "某客户端"}
+    assert s.authenticate(access) == {"kind": "oauth", "id": reg["client_id"], "label": "某客户端", "scope": "read"}
     # 吊销客户端 = 注册和名下访问 / 刷新令牌一起没
     assert s.revoke_client(reg["client_id"]) is True and s.revoke_client(reg["client_id"]) is False
     assert s.authenticate(access) is None and s.client(reg["client_id"]) is None
@@ -128,3 +128,24 @@ def test_personal_label_trim_and_cap(tmp_path):
     # 文件里存的只是哈希，令牌明文不落盘
     assert out["token"] not in (tmp_path / "auth.json").read_text(encoding="utf-8")
     assert s.revoke_personal(out["id"]) is True and s.revoke_personal(out["id"]) is False
+
+
+def test_legacy_tokens_read_only_refresh_never_enlarges_grant(tmp_path):
+    s = store.AuthStore(tmp_path)
+    client = s.register_client("test", [])["client_id"]
+    pair = s.issue_oauth(client)
+    personal = s.new_personal("test")
+    def legacy(data):
+        for table in ("access", "refresh", "personal"):
+            for rec in data[table].values():
+                rec.pop("scope", None)
+    s._mutate(legacy)
+    s = store.AuthStore(tmp_path)
+    assert s.authenticate(pair["access_token"])["scope"] == "read"
+    assert s.authenticate(personal["token"])["scope"] == "read"
+    assert s.issue_oauth(client, old_refresh=pair["refresh_token"], scope="read edit") is None
+    assert s.issue_oauth(client, old_refresh=pair["refresh_token"])["scope"] == "read"
+    full = s.issue_oauth(client, scope="read edit model")
+    partial = s.issue_oauth(client, old_refresh=full["refresh_token"], scope="read edit")
+    assert partial["scope"] == "read edit"
+    assert s.issue_oauth(client, old_refresh=partial["refresh_token"], scope="read edit model") is None

@@ -54,6 +54,7 @@ module.exports = function (obsidian, plugin) {
     plugin.settings.collectionFolder = n.folder;
     await plugin.saveSettings();
     await plugin.locateCollection();
+    try { await plugin.homeUI?.()?.checkLibrary?.(); } catch {}   // 换了收藏位置：页顶安装卡按新位置重画
     let extra = '';
     // 命令行 / 外接 MCP / 计划任务不经插件起：后端命令模式下顺手写进 ~/.link-brain/config.json 的 vault（仓库模式不碰）
     if (['command', 'managed'].includes(plugin.currentBackend().mode)) {

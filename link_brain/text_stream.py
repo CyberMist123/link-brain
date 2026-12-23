@@ -5,9 +5,11 @@ CONVENTIONS §4：`call(instruction, text, cfg, on_delta)` 返回统一形状 R
 没配接口 = skipped（SKIPPED.NOT_CONFIGURED），不算失败。模型名、接口地址只认设置，不再从 llm-config.yaml 回落。
 """
 import json
+import re
 import sys
 import threading
 from contextvars import ContextVar
+from pathlib import Path
 
 import httpx
 
@@ -256,9 +258,21 @@ def cli_call(instruction, text, cfg, on_delta=None):
         return providers.result('failed', code='TRANSIENT.STEP_TIMEOUT',
                                 error=f'{cmd[0]} 超过 {limit:.0f} 秒没有答完，已停止', api_error=True)
     if code != 0 or not out:
-        return providers.result('failed', code='TRANSIENT.SERVICE_BUSY', error=f'{cmd[0]} 失败：{_fail_tail(err or out)}',
+        tail = _fail_tail(err or out)
+        if _CLI_LOGIN_GONE.search(err or out or ''):
+            # 1223：claude -p 的 OAuth 过期以前被报成「服务正忙」，会让人等着它自己好；这是要人去终端重新登录的事
+            name = Path(str(cmd[0])).stem
+            return providers.result('failed', code='NEEDS_HUMAN.AUTH_FAILED',
+                                    error=f'{name} 命令行的登录过期了：在终端里重新登录 {name} 再试（{tail}）', api_error=True)
+        return providers.result('failed', code='TRANSIENT.SERVICE_BUSY', error=f'{cmd[0]} 失败：{tail}',
                                 api_error=True)
     return providers.result('ok', out)
+
+
+# 1223：命令行模型自己说「没登录 / 登录过期」——要人去终端登录，不是「服务正忙」。只认明确的说法，单个 401 不算
+#（claude：OAuth session expired / Please run /login；codex：Not logged in / codex login；其余同类说法）
+_CLI_LOGIN_GONE = re.compile(r'oauth session expired|failed to authenticate|not logged in|please (?:run )?/login|'
+                             r'please (?:log|sign) in|run [`\'"]?[\w-]+ (?:auth )?login|login required|re-?authenticate', re.I)
 
 
 def _fail_tail(text: str) -> str:
@@ -365,7 +379,12 @@ def http_call(instruction, text, cfg, on_delta=None):
                     detail = ''
                 if 'generativelanguage.googleapis.com' in str(cfg['endpoint']) and providers.thinking_refused(response.status_code, detail, body['model']):
                     return http_call(instruction, text, cfg, on_delta)
-                return providers.http_failure(response.status_code, detail)
+                failure = providers.http_failure(response.status_code, detail)
+                if failure.get('code') == 'NEEDS_HUMAN.AUTH_FAILED' and cfg.get('apiKey') and not cfg.get('keyPool'):
+                    # 1223：DeepSeek 401 那次只说「接口拒绝了 key」，其实是密钥文件里那一列过期了——说清是哪一把、从哪来
+                    #（key 池自己会轮换、另有说法，不加）
+                    failure['error'] += f'（用的是{providers.key_hint(cfg)}）'
+                return failure
             for line in response.iter_lines():
                 if cancel is not None and cancel.is_set():
                     break

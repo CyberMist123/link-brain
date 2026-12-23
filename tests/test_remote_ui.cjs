@@ -93,6 +93,11 @@ const LOCAL = { ok: true, clients: { 'claude-code': { installed: true, connected
   let { plugin } = makePlugin({ remote: { enabled: true, domain: 'https://a.example.com', port: 18080, folders: ['@xhs', '其他资料', '@xhs'] } }, {});
   const ui = factory(obsidian, plugin);
   await ui.attach();
+  const reader = plugin.loadData;
+  plugin.loadData = async () => { throw new Error('temporary read failure'); };
+  await assert.rejects(ui.beforeSave(), /temporary read failure/);
+  assert.equal(plugin.settings.remote.enabled, true);
+  plugin.loadData = reader;
   assert.deepEqual(plugin.settings.remote, { enabled: true, domain: 'https://a.example.com', port: 18080, folders: ['@xhs', '其他资料'] });
   ({ plugin } = makePlugin(null, {}));
   await factory(obsidian, plugin).attach();
@@ -225,11 +230,16 @@ const LOCAL = { ok: true, clients: { 'claude-code': { installed: true, connected
   for (const n of ['远程访问的运行情况', '端口', '访问令牌（给不支持口令的软件）', '全部断开']) assert.ok(byName(n), '缺「' + n + '」');
   assert.match(root.allText(), /ChatGPT · 读 · Web\/Xiaohongshu\/a\.md · 成功/);
   assert.ok(settings.some(s => /Claude 桌面/.test(s.name)), '访问令牌列表');
+  assert.equal(byName('新令牌可编辑主题和选集').toggle.value, false);
+  assert.equal(byName('新令牌可调用模型').toggle.value, false);
   const tok = byName('访问令牌（给不支持口令的软件）');
   tok.texts[0].cb('桌面');
   await tok.buttons[0].cb();
   assert.deepEqual(env.calls.find(c => c.args[3] === 'token').args.slice(3), ['token', 'new', '--label', '桌面']);
   assert.match(modals.at(-1).contentEl.allText(), /lbr_p_SECRET/);
+  byName('新令牌可调用模型').toggle.cb(true);
+  await byName('访问令牌（给不支持口令的软件）').buttons[0].cb();
+  assert.deepEqual(env.calls.filter(c => c.args[3] === 'token').at(-1).args.slice(-1), ['--allow-model']);
   assert.ok(!JSON.stringify(env.plugin.settings).includes('lbr_p_SECRET'));
   await byName('全部断开').buttons[0].cb();
   assert.ok(!env.calls.some(c => c.args[3] === 'revoke-all'), '要先确认');

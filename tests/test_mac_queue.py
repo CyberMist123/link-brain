@@ -109,6 +109,18 @@ def test_enqueue_refreshes_token_for_pending_and_failed():
     assert [i["note_id"] for i in mac_queue._eligible(mac_queue.load())] == [NID], "换了新口令：重回待抓"
 
 
+def test_new_notes_go_before_refailed_ones():
+    """1222：失败过又被推回来的旧篇排在新篇后面，免得它们连撞几次把补抓停掉、新篇一篇不抓。"""
+    mac_queue.enqueue([{"url": url(NIDS[0]), "note_id": NIDS[0]}, {"url": url(NIDS[1]), "note_id": NIDS[1]}])
+    with mac_queue.edit() as q:
+        for nid in NIDS[:2]:
+            q["items"][nid].update(status="failed", attempts=3, last_error="ItemRestricted")
+    mac_queue.enqueue([{"url": url(NIDS[0], "NEW"), "note_id": NIDS[0]}, {"url": url(NIDS[1], "NEW"), "note_id": NIDS[1]},
+                       {"url": url(NIDS[2]), "note_id": NIDS[2]}, {"url": url(NIDS[3]), "note_id": NIDS[3]}])
+    order = [i["note_id"] for i in mac_queue._eligible(mac_queue.load())]
+    assert order == [NIDS[2], NIDS[3], NIDS[0], NIDS[1]]
+
+
 def test_enqueue_skips_in_library_and_settles_queued():
     mac_queue.enqueue([{"url": url(NID), "note_id": NID}, {"url": url(NIDS[0]), "note_id": NIDS[0]}])
     settle(NID)

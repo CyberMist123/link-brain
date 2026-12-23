@@ -29,6 +29,7 @@ def video_vault(monkeypatch):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE objects(item_id, source, source_id, kind)")
+    conn.execute("CREATE TABLE tombstones(source, source_id)")
     conn.execute("INSERT INTO objects VALUES('xhs-v1','xiaohongshu','v1','video')")
     monkeypatch.setattr(videos.index, "connect", lambda: _NoClose(conn))
     monkeypatch.setattr(render, "render_object", lambda *a, **k: None)
@@ -64,6 +65,19 @@ class _NoClose:
 
 def run_once(capsys=None):
     return videos.run(SimpleNamespace(target=None, transcribe=True))
+
+
+def test_missing_meta_fails_that_item_and_the_batch_goes_on(video_vault):
+    broken = dict(item_id="xhs-missing", source="xiaohongshu", source_id="missing")
+    valid = dict(item_id="xhs-v1", source="xiaohongshu", source_id="v1")
+    args = SimpleNamespace(target=None, transcribe=True)
+    assert videos._run_transcribe(args, [broken, valid]) == 2
+    bad, good = args.command_result["results"]
+    assert bad["status"] == "failed" and "meta.json" in bad["error"]
+    assert bad["code"] == "PERMANENT.META_MISSING"
+    assert args.command_result["kinds"]["failed"] == 1
+    assert good["status"] == "ok" and video_vault.doc()["text"] == "转写文字"
+    assert any(r["item_id"] == "xhs-missing" for r in problems.load())
 
 
 def test_no_speech_is_a_conclusion_not_a_nightly_failure(video_vault):

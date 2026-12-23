@@ -103,6 +103,8 @@ def grab_after_ingest(source_key: str, source_id: str, *, budget_left=None) -> s
         if not inventory(object_dir)["missing"]:
             return ""
         outcome = download_for_object(source_key, source_id, verbose=True, budget_left=budget_left)
+        if outcome.get("status") == "gone":
+            return ""
         from . import index as index_mod, render as render_mod
         if any(r["status"] == "downloaded" for r in outcome["results"]):
             render_mod.render_object(source_key, source_id)
@@ -331,6 +333,14 @@ def download_for_object(
     不动任何 `raw/vNNNN/`（版本一旦写完就封存）。失败只返回 error，不抛给调用方之外。
     budget_left（1001）：时间不够再开页了 → 余下的记 status=deferred（不算失败），收手。
     """
+    try:
+        return _download_active(source_key, source_id, force, verbose, budget_left, retry_pass)
+    except storage.ObjectGone:
+        return {"status": "gone", "results": []}
+
+
+def _download_active(source_key, source_id, force, verbose, budget_left, retry_pass):
+    epoch = storage.object_epoch(source_key, source_id)
     object_dir = storage.object_dir(source_key, source_id)
     meta_path = object_dir / "meta.json"
     if not meta_path.exists():
@@ -347,7 +357,6 @@ def download_for_object(
     known = load_downloaded(source_key, source_id)
     results: list[dict[str, Any]] = []
     dest_dir = storage.attachments_dir_of(object_dir)
-    staging = object_dir / ".attachment-staging"
     backoff = _load_backoff(object_dir)
     now = datetime.now().astimezone()
     held_back = (not force) and backend.is_restricted(source_id)
@@ -386,7 +395,8 @@ def download_for_object(
                 break
             if found.get("doc_id"):
                 # 1001（审计 raw-1）：找到的编号记进对象级 attachments-resolved.json，不再回写已封存的 source.json
-                remember_resolved(object_dir, found, hint=att.get("hint"), via="hint")
+                with storage.write_back(source_key, source_id, epoch=epoch):
+                    remember_resolved(object_dir, found, hint=att.get("hint"), via="hint")
                 att.update(found)
                 doc_id = att["doc_id"]
             else:
@@ -399,7 +409,8 @@ def download_for_object(
         try:
             local = (None if force else _have_by_name(object_dir, att.get("name") or "")) or local_download(att.get("name") or "")
             if local:
-                manual_attach(source_key, source_id, str(local), doc_id)
+                with storage.write_back(source_key, source_id, epoch=epoch):
+                    manual_attach(source_key, source_id, str(local), doc_id)
                 # 1001（审计 attach-3）：整份重读——manual_attach 可能把 manual-… 那条并掉了，旧快照里还留着它
                 known = load_downloaded(source_key, source_id)
                 results.append({**known[doc_id], "status": "downloaded"})
@@ -440,26 +451,25 @@ def download_for_object(
             backoff[doc_id] = {"tries": n, "next_at": conversion_next_at(n, now), "error": str(exc)[:120]}
 
     _save_backoff(object_dir, backoff)
-    if staging.exists() and not any(staging.iterdir()):
-        staging.rmdir()
 
-    # 记录都由 manual_attach 写好了；这里不再拿循环前的快照往回合并（那样会把并掉的 manual-… 又写回去，审计 attach-3）
-    update_status(source_key, source_id)
+    with storage.write_back(source_key, source_id, epoch=epoch):
+        # 记录都由 manual_attach 写好了；这里不再拿循环前的快照往回合并（那样会把并掉的 manual-… 又写回去，审计 attach-3）
+        update_status(source_key, source_id)
 
-    errors = [{"doc_id": r.get("doc_id"), "error": r.get("error")} for r in results if r["status"] in {"failed", "skipped"}]
-    deferred_ids = {r.get("doc_id") for r in results if r["status"] == "deferred"}
-    if deferred_ids:  # 没轮到的（时间预算到了）：上次的错误原样留着，别当成「这次没出错」冲掉
-        state_path = object_dir / "attachment-state.json"
-        try:
-            before = storage.read_json(state_path).get("errors", []) if state_path.exists() else []
-        except (OSError, ValueError):
-            before = []
-        errors += [e for e in before if e.get("doc_id") in deferred_ids]
-    storage.write_json(object_dir / "attachment-state.json", {
-        "checked_at": datetime.now(timezone.utc).isoformat(),
-        "errors": errors, **({"download_backoff": backoff} if backoff else {}),
-    })
-    _report_downloads(meta, results)
+        errors = [{"doc_id": r.get("doc_id"), "error": r.get("error")} for r in results if r["status"] in {"failed", "skipped"}]
+        deferred_ids = {r.get("doc_id") for r in results if r["status"] == "deferred"}
+        if deferred_ids:  # 没轮到的（时间预算到了）：上次的错误原样留着，别当成「这次没出错」冲掉
+            state_path = object_dir / "attachment-state.json"
+            try:
+                before = storage.read_json(state_path).get("errors", []) if state_path.exists() else []
+            except (OSError, ValueError):
+                before = []
+            errors += [e for e in before if e.get("doc_id") in deferred_ids]
+        storage.write_json(object_dir / "attachment-state.json", {
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "errors": errors, **({"download_backoff": backoff} if backoff else {}),
+        })
+        _report_downloads(meta, results)
     return {"item_id": meta["item_id"], "results": results}
 
 
@@ -774,10 +784,9 @@ def _run(args, budget_left=None) -> int:
     conn = index_mod.connect()
     try:
         if getattr(args, "all", False):
-            rows = conn.execute(
-                "SELECT source, source_id FROM objects WHERE attachments_status IN "
-                "('metadata_only', 'downloaded', 'unavailable') ORDER BY item_id"
-            ).fetchall()
+            rows = index_mod.live_objects(   # D：排除删除中 / 已删
+                conn, "o.source, o.source_id",
+                "o.attachments_status IN ('metadata_only', 'downloaded', 'unavailable')")
             targets = [(r["source"], r["source_id"]) for r in rows]
         elif args.target:
             row = index_mod.get_object(conn, args.target)
@@ -816,6 +825,8 @@ def _run(args, budget_left=None) -> int:
             source_key, source_id, force=getattr(args, "force", False), verbose=getattr(args, "verbose", False),
             budget_left=budget_left,
         )
+        if outcome.get("status") == "gone":
+            continue
         if any(r["status"] == "failed" and not r.get("code") for r in outcome["results"]):
             retry_later.append((source_key, source_id))
             service_down = service_down or any("读取服务" in str(r.get("error") or "") for r in outcome["results"])
@@ -869,6 +880,8 @@ def _run(args, budget_left=None) -> int:
                 break
             again = download_for_object(source_key, source_id, verbose=getattr(args, "verbose", False),
                                         budget_left=budget_left, retry_pass=True)
+            if again.get("status") == "gone":
+                continue
             for r in again["results"]:
                 if r["status"] == "downloaded":
                     any_downloaded = True

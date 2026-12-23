@@ -45,6 +45,22 @@ def _one_image(tmp_path: Path) -> Path:
 
 # ---------------------------------------------------------------- 四处钱数相等
 
+def test_cli_does_not_increase_catalog_cost_or_daily_limit():
+    now = datetime.now().astimezone()
+    usage.record("vision", QWEN_MAX, tokens_in=100_000, now=now)
+
+    def amounts():
+        windows = usage.summary(now=now)["windows"]
+        return (budget.spent_today(now=now, fresh=True), windows["7d"]["total"]["cost"],
+                usage.month_summary(now=now)["cost_cny"], budget.status()["over"])
+
+    paid = amounts()
+    assert paid[0] > 0
+    usage.record("vision", dict(QWEN_MAX, mode="cli"), tokens_in=10_000_000, now=now)
+    assert amounts() == paid
+    assert usage.summary(now=now)["windows"]["today"]["providers"]["cli"]["cost"] == 0
+
+
 def test_same_call_same_money_everywhere(monkeypatch, tmp_path):
     """同一次识图：执行器回的 cost_yuan（夜跑「花费」就是它的和）、账本 usage.cost_of、预算 spent_today、
     设置页 ai_routes 显示的钱，四处是同一个数。"""

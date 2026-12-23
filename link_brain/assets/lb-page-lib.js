@@ -797,6 +797,23 @@ ${engrSel}::after{content:attr(data-text);position:absolute;left:0;top:0;color:t
     try { const p = provider(); if (typeof p?.featureOn === 'function') return !!p.featureOn(name); return !!(p?.settings?.features || {})[name]; }
     catch { return false; }
   }
+  // 1221 作者「圆不在中心、不对称」：「···」用画的三个点，不用字符「…」（字符落在基线上，怎么摆都偏下）
+  const DOTS_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>';
+  // 1221 作者「wiki 先隐藏」：没开个人 Wiki 的库，各页的 WIKI 按钮都不出；设置里一开 / 一关马上跟着变
+  function wikiJump(btn) {
+    if (!btn) return btn;
+    // 手机上没有插件可问：库里真有 Wiki 页就出
+    const inRoot = f => (f.parent ? (f.parent.path === '/' ? '' : f.parent.path) : (f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '')) === root;
+    const has = () => (app?.vault?.getMarkdownFiles?.() || []).some(f => inRoot(f) && app.metadataCache?.getFileCache?.(f)?.frontmatter?.['lb-page'] === 'wiki');
+    const sync = () => { btn.style.display = (mobile ? has() : feature('personalWiki')) ? '' : 'none'; };
+    sync();
+    if (app && app.workspace && typeof app.workspace.on === 'function') {
+      const ref = app.workspace.on('link-brain:settings', sync);
+      const mref = mobile && typeof app.metadataCache?.on === 'function' ? app.metadataCache.on('resolved', sync) : null;   // 冷启动时页头可能晚到
+      onUnload(() => { try { app.workspace.offref(ref); } catch {} try { if (mref) app.metadataCache.offref(mref); } catch {} });
+    }
+    return btn;
+  }
   function openSpace(r) { const p = provider(); if (r !== 'chat' && typeof p?.openLibraryPage === 'function') p.openLibraryPage(r); else openPage(r); }
   // current = 这一页是哪一个；onCurrent = 点当前那一个做什么（Wiki 回首页；不给就不响应）
   function spaceSwitch(parent, current, { onCurrent = null } = {}) {
@@ -1000,7 +1017,7 @@ ${engrSel}::after{content:attr(data-text);position:absolute;left:0;top:0;color:t
   }
   return { root, archiveDir, trashDir, layout, path, arc, arcPath, rebaseArchivePath, isArchivePath, onDataChanged, openAgent,
     provider, ensure, state, data, keep, rekeep, reuseDom, listen, onUnload, isDestroyed: () => destroyed, scroller, restoreScroll, onScroll, t, mark, role, otherPane, resolveFile, openNote, get container() { return container; },
-    brandTitleText, brandFontCss, brandCss, brandTitle, BRAND_FONT_STACK, spaceSwitch, portalInfo, openPortal, portalJump, siteHeaderCss, feature,
+    brandTitleText, brandFontCss, brandCss, brandTitle, BRAND_FONT_STACK, DOTS_SVG, wikiJump, spaceSwitch, portalInfo, openPortal, portalJump, siteHeaderCss, feature,
     // 1027 样式集（CONVENTIONS「样式集」）
     applyTheme, themeVars: lbThemeVars, TOKENS_CSS: LB_SHARED_CSS.slice(0, LB_SHARED_CSS.indexOf('/* lb-tokens:end */') + 19).trim(),
     // 批次 D 地基

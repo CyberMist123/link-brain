@@ -445,12 +445,12 @@ def _steps(emit: Emit, sel: list[str], stages: list[dict[str, Any]], state: dict
     else:
         say("enrich", "skipped", "没开 AI（轻量版）：不做概要 / 识图" if not ({"ai_text", "ai_vision"} & set(sel))
             else "勾了 AI 但接口 / key 没配好：到「功能」里填上再跑")
-    # 1212 S6（astra-design §3.2）：首装不在读完收藏后连着读专辑——专辑和收藏共用页签准入与轮值，留给夜跑（或下一次允许的执行）。
+    # 1212 S6（astra-design §3.2）：首装不在读完收藏后连着读专辑——专辑和收藏共用页签准入与轮值，1221 作者：夜跑也不再读专辑，专辑只手动读。
     # 以前这里同步完歇够 30 分钟就接着读专辑（1103），等于一次点击里连读两个页签。
     if xhs_off or login_wait or reader_down or blocked_why:
-        say("albums", "skipped", "小红书没登录 / 要你处理：专辑交给定时同步读")
+        say("albums", "skipped", "小红书没登录 / 要你处理：专辑这次没读（专辑不自动读，需要时运行 albums sync）")
     else:
-        say("albums", "skipped", "专辑不和收藏在同一轮里连着读（共用小红书页签限频）：交给定时同步读")
+        say("albums", "skipped", "专辑不和收藏在同一轮里连着读（共用小红书页签限频）；专辑不自动读，需要时运行 albums sync")
     cat_rc = step("catalog", ["catalog"])
     sel = cur_sel(sel)
     if cat_rc == 0 and not login_wait and not reader_down and not blocked_why and (_ai_on(sel, "summaryAI") or _ai_on(sel, "embedAI")):

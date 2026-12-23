@@ -808,7 +808,7 @@ def _web_url(note):
     return base+'/'+quote(note) if base else None
 
 
-def retrieve_payload(question, top_k=8, offset=0):
+def retrieve_payload(question, top_k=8, offset=0, *, semantic=True):
     """与问答共用宽召回核心（recall_core.candidates：同一个候选集、同一个顺序）和摘录；给 Fable 返回材料，不调作答模型。
     条数只由 top_k（这一页几篇，封顶 20）和 offset（从第几篇续取）决定；total = 候选集一共几篇。"""
     import os
@@ -816,7 +816,7 @@ def retrieve_payload(question, top_k=8, offset=0):
     from .ask import load_items
     from . import recall_core
     # 不现调扩词小模型（README：lb_retrieve 不花模型钱）：只用问收藏已经算过的扩词缓存，没缓存 = 不扩
-    found=recall_core.candidates(question,load_items(),allow_expand_call=False)
+    found=recall_core.candidates(question,load_items(),allow_expand_call=False,semantic=semantic)
     terms,sem=found["terms"]+found["expansion"]["terms"],found["sem"]
     count=max(1,min(20,top_k))
     rows,info=recall_core.page(found,offset,count)

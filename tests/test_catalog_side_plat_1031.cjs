@@ -132,7 +132,7 @@ const sw = (P, mod) => P.$(`.lbc-mod-${mod} .lbc-lab .lbc-plat-sw`);
     await tick(400);
     assert.equal(sy.querySelector('.lbc-sy-alert'), null, '待确认不亮红框');
     assert.deepEqual(sy.querySelectorAll('.lbc-sy-row').map(r => r.querySelector('span').textContent + '=' + r.querySelector('b').textContent),
-      ['失败=0 条', '没轮到=1 条', '待确认=22 条', '今日新增=1 篇']);
+      ['失败=0 条', '没轮到=1 条', '今日新增=1 篇']);
     // 1219（#99）：有收藏夹没读到 → 明细里说几个；一个都没读到 → 红框「上次没同步成」+ 原因
     const st7 = () => ({ started_at: new Date().toISOString(), finished_at: new Date().toISOString(), ok: false });
     P.V.set(BL, JSON.stringify({ ...st7(), state: 'done', code: 'FAVORITES_SUSPICIOUS', counts: { downloaded: 1, failed: 0, unread_folders: 2 } }));
@@ -148,7 +148,7 @@ const sw = (P, mod) => P.$(`.lbc-mod-${mod} .lbc-lab .lbc-plat-sw`);
       progress: { done: 1, total: 3, at: new Date(Date.now() - 3600e3).toISOString() }, unsaved: { BV1a: { state: 'queued' }, BV1b: { state: 'queued' }, BV1c: { state: 'unconfirmed' } } }));
     await tick(400);
     assert.deepEqual(sy.querySelectorAll('.lbc-sy-row').map(r => r.querySelector('span').textContent + '=' + r.querySelector('b').textContent),
-      ['失败=0 条', '中断=2 条', '待确认=1 条', '今日新增=1 篇'], '进程没了：本轮还排着的算中断（后端摘要的数）');
+      ['失败=0 条', '中断=2 条', '今日新增=1 篇'], '进程没了：本轮还排着的算中断（后端摘要的数）');
     // 核不了（后端没答上来）：只说最后记录的进度和时间，不说在跑、也不说中断
     const S6 = new Date(Date.now() - 7200e3).toISOString();
     judged = null;

@@ -77,6 +77,7 @@
     const k = known.get(id);
     if (k === 'lib') return ['done', '已在库'];
     if (k === 'queued') return ['done', '已入队'];
+    if (k === 'failed') return ['err', '上次抓取失败'];
     return ['idle', ''];
   }
 
@@ -99,6 +100,9 @@
     if (r && r.ok && (ids.in_library || []).includes(entry.note_id)) {
       known.set(entry.note_id, 'lib');
       setState(btn, 'done', '已在库');
+    } else if (r && r.ok && (r.failed_duplicates || []).includes(entry.note_id)) {
+      known.set(entry.note_id, 'failed');
+      setState(btn, 'err', '上次抓取失败，本次未重新入队');
     } else if (r && r.ok && ['added', 'refreshed', 'duplicate'].some(k => (ids[k] || []).includes(entry.note_id))) {
       known.set(entry.note_id, 'queued');
       setState(btn, 'done', '已入队');
@@ -220,15 +224,18 @@
     fav.busy = true;
     fav.btn.dataset.state = 'msg';
     put(fav.btn.querySelector('.lwa-xc-rec'), '同步中…');
-    let queued = 0, lib = 0, bad = 0, failed = '';
+    let queued = 0, lib = 0, bad = 0, unchanged = 0, failed = '';
     for (let i = 0; i < items.length; i += 200) {
       const r = await native({ action: 'enqueue', source: 'chrome-fav', items: items.slice(i, i + 200) });
       if (!r || !r.ok) { failed = (r && r.error) || '本机入口没连上'; break; }
-      queued += (r.added || 0) + (r.refreshed || 0) + (r.duplicate || 0);
+      const previousFailures = r.failed_duplicates || [];
+      unchanged += previousFailures.length;
+      queued += (r.added || 0) + (r.refreshed || 0) + (r.duplicate || 0) - previousFailures.length;
       lib += r.in_library || 0;
       bad += r.invalid || 0;
       ((r.ids || {}).in_library || []).forEach(id => known.set(id, 'lib'));
       ['added', 'refreshed', 'duplicate'].forEach(k => ((r.ids || {})[k] || []).forEach(id => known.set(id, 'queued')));
+      previousFailures.forEach(id => known.set(id, 'failed'));
     }
     if (failed) {
       if (fav.btn) fav.btn.title = failed;
@@ -238,7 +245,7 @@
     fav.on = false;
     fav.map.clear();
     if (fav.btn) fav.btn.title = '';
-    flash('已入队 ' + queued + ' 篇（跳过已存 ' + lib + ' 篇）' + (bad ? '，' + bad + ' 篇没取到链接' : ''));
+    flash('已入队 ' + queued + ' 篇（跳过已存 ' + lib + ' 篇）' + (unchanged ? '，' + unchanged + ' 篇上次失败，未重新入队' : '') + (bad ? '，' + bad + ' 篇没取到链接' : ''));
   }
 
   function placeFavButton(bar) {

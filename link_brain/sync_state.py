@@ -446,7 +446,11 @@ def _record_locked(state, *, payload=None, message='', account=None, code=''):
                       end_reason="cancelled" if code == "CANCELLED" else end_reason(payload, 6 if code == 'ACCOUNT_BUSY' else
                                             3 if restriction or payload.get('suspicious') else
                                             {'ready': 0, 'blocked': 5}.get(state, 1)))
-    if finished or (state == 'failed' and payload):
+    # 抓取刚开始就取消时，空 items 不是统计结果；不把未知篇数写成 0。
+    empty_cancel = (code == 'CANCELLED' and not snapshot and payload.get('list_read') is False
+                    and not payload.get('items') and 'fetched_new' not in payload and 'body_saved_count' not in payload)
+    has_counts = (finished or (state == 'failed' and payload)) and not empty_cancel
+    if has_counts:
         if payload.get('list_read') and not any(payload.get(k) for k in ('partial', 'suspicious', 'ledger_error')):
             status['last_list_read_at'] = payload.get('list_read_at') or now
         _update_progress(status, payload, now)
@@ -457,7 +461,7 @@ def _record_locked(state, *, payload=None, message='', account=None, code=''):
     if state != "running":
         apply_release(status)
     _update_baseline(status, payload)
-    if finished or (state == 'failed' and payload):
+    if has_counts:
         # 第 4 批：目录页顶部的同步概况要「本次新收几篇 / 还剩几篇逐晚处理」（新增字段，旧字段不动）
         status['new'] = len(payload.get('fetched_new') or [])
         status['deferred'] = int(payload.get('deferred') or 0)

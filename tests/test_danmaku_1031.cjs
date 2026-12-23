@@ -382,6 +382,7 @@ const key = (E, target, k, extra = {}) => { const e = E.dom.event('keydown', { k
     await settle();
     assert.equal(c3.fsField.value, '', '发送成功后清空输入框');
     const savedDoc = JSON.parse(E.V.disk.get(`_archive/bilibili/${SID}/notes.json`));
+    assert.equal(savedDoc.starred, false, '全屏发弹幕不收藏');
     const sentAnnot = savedDoc.annotations.find(a => a.text === '全屏发的一条');
     assert.ok(sentAnnot, '全屏发的弹幕落盘进 notes.json');
     assert.equal(sentAnnot.video_t, 18.5, '时间戳记的是开始打字那一秒（18.5s），不是发出去那一秒（26.5s）');

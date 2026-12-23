@@ -10,7 +10,7 @@ const { code } = require('./_fake_l1.cjs');
   const plugin = { settings: { hiddenCats: [] }, openLibraryPage() {}, openImportModal() { calls.push('import'); }, syncNow() { calls.push('sync'); }, async refreshCatalog() { calls.push('refresh'); } };
   // ① 库里没有收藏：两句 + 两个按钮
   let P = await openCatalog({ items: [], plugin });
-  assert.ok(P.$('.lbc-empty').textContent.startsWith('还没有收藏：点标题旁的「+」导入网址，或登录后同步收藏'));
+  assert.ok(P.$('.lbc-empty').textContent.startsWith('还没有收藏。登录小红书同步过来，或粘贴一条链接先试试'));
   const btns = P.$$('.lbc-empty button');
   assert.deepEqual(btns.map(b => b.textContent), ['导入网址', '立即同步收藏']);
   await btns[0].onclick(); await btns[1].onclick(); await tick(5);

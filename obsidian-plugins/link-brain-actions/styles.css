@@ -453,6 +453,12 @@ button.lb-sched-add { align-self: flex-start; font-size: 12px; }
 .lb-settings details.lb-fold[open] > summary { color: var(--text-normal); }
 .lb-sched-host { margin: -6px 0 6px; }
 .lb-run { margin-top: 14px; border: 1px solid var(--background-modifier-border); border-radius: 8px; padding: 10px 12px; background: var(--background-secondary); }
+.lb-steps3 { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-bottom: 12px; font: 400 var(--lb-fs-body)/1.5 var(--lb-font-body); color: var(--lb-faint); }
+.lb-step3 { display: inline-flex; align-items: center; gap: 7px; }
+.lb-step3 b { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 1px solid currentColor; border-radius: 50%; font-size: 11px; font-weight: 500; }
+.lb-step3.is-now { color: var(--lb-ink); font-weight: 600; }
+.lb-step3.is-now b { background: var(--lb-ink); border-color: var(--lb-ink); color: var(--lb-surface); }
+.lb-step3.is-ok { color: var(--lb-muted); }
 .lb-run-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .lb-run-actions .setting-item-description { flex: 1 1 260px; }
 .lb-run-steps { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; }
@@ -1035,11 +1041,17 @@ body.lb-notip .tooltip{display:none!important;}
 .lb-task-status.is-conflict { color: var(--lb-warn); font-weight: 600; }
 .xhs-note .callout[data-callout="lb-topbar"] a.lb-agent-link { cursor: pointer; white-space: nowrap; }
 .xhs-note .callout[data-callout="lb-topbar"] a.lb-agent-link:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; border-radius: 2px; }
+/* 1220：机读版、报告笔记和其他页同一套正文字（.lb-report-note 由插件按页头 lb-report 挂上） */
 .lb-agent-view { padding: 20px 28px; overflow-y: auto; user-select: text; -webkit-user-select: text; }
-.lb-agent-view .lb-agent-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px solid var(--background-modifier-border); }
-.lb-agent-view .lb-agent-head-left { display: inline-flex; align-items: center; gap: 10px; }
-.lb-agent-view .lb-agent-back { font-size: var(--font-ui-small); color: var(--text-accent); text-decoration: none; cursor: pointer; white-space: nowrap; }
+.lb-agent-view .lb-agent-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px solid var(--background-modifier-border); }
+.lb-agent-view .lb-agent-head-left button.lb-agent-act { display: inline-flex; align-items: center; gap: 5px; height: auto; padding: 0; border: 0; background: transparent; box-shadow: none; font-size: var(--font-ui-small); color: var(--lb-muted); cursor: pointer; }
+.lb-agent-view .lb-agent-head-left button.lb-agent-act:hover { color: var(--lb-ink); }
+.lb-agent-view .lb-agent-head-left button.lb-agent-act svg { flex: none; width: 18px; height: 18px; }
+/* 平时只有图标，指到才出名字；触屏没有悬停，名字常显 */
+@media (hover: hover) { .lb-agent-view .lb-agent-act:not(:hover, :focus-visible) > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
+.lb-agent-view .lb-agent-head-left { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 18px; }
+.lb-agent-view .lb-agent-back { font-size: var(--font-ui-small); color: var(--lb-ink); text-decoration: none; cursor: pointer; white-space: nowrap; }
 .lb-agent-view .lb-agent-back:hover { text-decoration: underline; }
-.lb-agent-view .lb-agent-badge { font-size: var(--font-ui-smaller); color: var(--text-muted); padding: 2px 8px; border: 1px solid var(--background-modifier-border); border-radius: 999px; white-space: nowrap; }
+.lb-agent-view .lb-agent-badge { font-size: var(--font-ui-smaller); color: var(--lb-faint); white-space: nowrap; }
 .lb-agent-view .lb-agent-path { font-size: var(--font-ui-smaller); color: var(--text-faint); overflow-wrap: anywhere; }
 .lb-agent-view .lb-agent-empty { padding: 14px 16px; border: 1px solid var(--lb-warn-border); border-radius: var(--radius-s); background: var(--lb-warn-bg); color: var(--text-normal); }

@@ -124,6 +124,12 @@ const pickMenu = (P, re) => { const b = P.menuItems().find(x => re.test(x.textCo
     assert.equal(plugin.settings.catalogColumns, 4);
     P.$('.lb-manage').onclick(ev()); await tick(5);
     assert.ok(P.menuItems().some(b => b.textContent === '✓ 4 列'));
+    // 1221：选回「自动」就是自动，不是 2 列
+    pickMenu(P, /^自动$/); await tick(5);
+    assert.equal(plugin.settings.catalogColumns, 0);
+    assert.ok(!P.$('.lbc-grid').classList.contains('lbc-has-cols'));
+    P.$('.lb-manage').onclick(ev()); await tick(5);
+    assert.ok(P.menuItems().some(b => b.textContent === '✓ 自动'));
     pickMenu(P, /^设置$/); await tick(5);
     assert.equal(calls.at(-1), 'setup:undefined', '设置 = 打开设置页');
     // 索引编辑 = 分类树视图

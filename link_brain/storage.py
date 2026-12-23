@@ -6,6 +6,7 @@ RAW 不可变：`raw/v0001/` 一旦写完就不再打开写。任何修正写 `v
 from __future__ import annotations
 
 import contextlib
+from functools import lru_cache
 import errno
 import functools
 import hashlib
@@ -1250,3 +1251,43 @@ def locked(name: str, wait_s: float = 0):
                 return fn(*a, **k)
         return wrapper
     return deco
+
+
+class ObjectGone(Exception):
+    """This background job no longer owns a live version of the item."""
+
+
+@lru_cache(maxsize=1)
+def _last_events(path, size, modified):
+    from . import index
+    return {(e["source"], e["source_id"]): e for e in index._read_events(path)}
+
+
+def latest_deletions(vault=None):
+    from . import index
+    path = archive_root(vault) / index.TOMBSTONES_JSONL
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return {}
+    return _last_events(path, st.st_size, st.st_mtime_ns)
+
+
+def object_epoch(source, source_id):
+    """用现有删除日志区分同一篇在恢复前后的两次生命周期。"""
+    event = latest_deletions().get((source, source_id))
+    if event and event["op"] == "delete":
+        raise ObjectGone(source, source_id)
+    return (event or {}).get("at") or ""
+
+
+@contextlib.contextmanager
+def write_back(source, source_id, *, epoch=None):
+    """仅锁住写盘，不在等待模型时占用单篇锁。"""
+    from . import domain
+    item = domain.item_id(source, source_id)
+    with file_lock(obj_lock_name(item), wait_s=30, owner="write-back"):
+        current = object_epoch(source, source_id)
+        if epoch is not None and current != epoch:
+            raise ObjectGone(source, source_id)
+        yield

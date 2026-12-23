@@ -414,6 +414,12 @@ async function inventory(p) {
   assert.deepEqual([env.p.settings.summaryAI.mode, env.p.settings.summaryAI.prevMode], ['off', 'http'], '关了记住原来的');
   await pick(A('概要与标签'), 'custom');
   assert.equal(env.p.settings.summaryAI.mode, 'http'); assert.ok(!('prevMode' in env.p.settings.summaryAI));
+  Object.assign(env.p.settings.summaryAI, {endpoint:'https://example.invalid/api', apiKey:'fake', model:'old'});
+  await pick(A('概要与标签'), 'inherit');
+  assert.ok(!env.p.settings.summaryAI.endpoint && !env.p.settings.summaryAI.model && !env.p.settings.summaryAI.apiKey);
+  await pick(A('概要与标签'), 'custom');
+  assert.equal(env.p.settings.summaryAI.apiKey,'fake');
+  assert.equal(env.p.settings.summaryAI.model,'old');
   await pick(A('问答模型'), 'Codex');
   assert.equal(env.p.settings.activeModel, 'Codex', '问答模型 = activeModel（问收藏页同一个值）');
   // 按意思搜：没配过的关了再开 = 回到后端默认（存盘时不留一个 embedAI）
@@ -576,6 +582,56 @@ async function inventory(p) {
     assert.ok(e3.p.settings.setup.selected.includes('ai_text'), '选了命令行：问收藏直接打开');
     assert.equal(e3.p.settings.activeModel, '文本 AI');
     t3.hide();
+    REPLIES.usage = USAGE;
+  }
+
+  // —— 3c. 1223 她：设置里粘了新的 DeepSeek key，问收藏照样 401——问收藏那一格是命令行（跳过），下拉里的「DeepSeek」没人管，key 被丢掉 ——
+  {
+    const DSE = 'https://api.deepseek.com/chat/completions';
+    const DETECT = REPLIES['keys detect'];
+    REPLIES['keys detect'] = { ok: true, provider: 'deepseek', name: 'DeepSeek', message: '认出是 DeepSeek', fills: { textAI: { endpoint: DSE, model: 'deepseek-flash' } }, slots: ['textAI'] };
+    const mk = (models, keys = {}) => {
+      const e = makePlugin({ textAI: { mode: 'cli', command: 'agy --model x', endpoint: DSE, model: 'deepseek-flash', keyFile: 'C:/keys/k.csv', keyField: 'ds' },
+        models, activeModel: 'DeepSeek', setup: { selected: ['core', 'reader', 'ocr', 'ai_text'], aiSynced: true } });
+      e.p.v6Cache = {}; REPLIES.usage = { ...USAGE, keys };
+      return e;
+    };
+    // 新增那条路（这家没被点名坏了）：下拉里没自己 key 的 DeepSeek 填上；命令行那一格不动；别家条目不动
+    notices.length = 0;
+    const e = mk([{ name: 'DeepSeek', mode: 'http', endpoint: DSE + '/', model: '', apiKey: '' }, { name: '千问', mode: 'http', endpoint: 'https://x.aliyuncs.com/v1/chat/completions', model: 'q' }, { name: 'Codex', mode: 'cli', command: 'codex exec -' }]);
+    await e.p.settingsV6().pasteKey('sk-ds-new'); await settle();
+    let s = e.p.settings;
+    assert.equal(s.models[0].apiKey, 'sk-ds-new', '下拉里的 DeepSeek 拿到新 key（以前被丢掉）');
+    assert.ok(!s.models[1].apiKey && !s.models[2].apiKey, '别家 / 命令行条目不动');
+    assert.equal(s.textAI.mode, 'cli'); assert.ok(!s.textAI.apiKey, '命令行那一格不拿 key 盖掉');
+    assert.equal(e.saves.at(-1).models[0].apiKey, 'sk-ds-new', '写进 data.json');
+    assert.ok(notices.some(n => /已用在 问收藏下拉「DeepSeek」/.test(String(n))), notices.slice(-3).join('|'));
+    assert.ok(!notices.some(n => /都已经配好了，没改/.test(String(n))));
+    // 条目自己已经有 key、这家也没被点名坏：不动它
+    const e2 = mk([{ name: 'DeepSeek', mode: 'http', endpoint: DSE, model: '', apiKey: 'sk-own' }]);
+    await e2.p.settingsV6().pasteKey('sk-ds-new'); await settle();
+    assert.equal(e2.p.settings.models[0].apiKey, 'sk-own', '新增那条路只填空的');
+    // 这家正坏着（换 key 那条路）：连条目自带的旧 key 一起换掉
+    notices.length = 0;
+    const e3 = mk([{ name: 'DeepSeek', mode: 'http', endpoint: DSE, model: '', apiKey: 'sk-old-dead' }], { deepseek: { code: 'NEEDS_HUMAN.AUTH_FAILED', caps: ['textAI'] } });
+    await e3.p.settingsV6().pasteKey('sk-ds-new'); await settle();
+    assert.equal(e3.p.settings.models[0].apiKey, 'sk-ds-new', '坏着的那家：下拉条目也换上');
+    assert.ok(notices.some(n => /问收藏下拉「DeepSeek」/.test(String(n))), notices.slice(-3).join('|'));
+    const targeted = mk([{name:'DeepSeek', mode:'http', endpoint:DSE, apiKey:'fake-old'},
+      {name:'other',mode:'http',endpoint:DSE,apiKey:'fake-keep'}],
+      {deepseek:{code:'NEEDS_HUMAN.AUTH_FAILED',caps:['textAI'],entry:'DeepSeek'}});
+    REPLIES['keys detect'].slots=[];
+    await targeted.p.settingsV6().pasteKey('fake-replacement'); await settle();
+    assert.equal(targeted.p.settings.models[0].apiKey,'fake-replacement');
+    assert.equal(targeted.p.settings.models[1].apiKey,'fake-keep');
+    assert.ok(!targeted.p.settings.textAI.apiKey);
+    REPLIES['keys detect'].slots=['textAI'];
+    // 存失败：下拉条目也改回去
+    const e4 = mk([{ name: 'DeepSeek', mode: 'http', endpoint: DSE, model: '', apiKey: '' }]);
+    e4.p.saveFails = 1;
+    await e4.p.settingsV6().pasteKey('sk-ds-new'); await settle();
+    assert.ok(!e4.p.settings.models[0].apiKey, '没保存上：下拉条目的 key 也没动');
+    REPLIES['keys detect'] = DETECT;
     REPLIES.usage = USAGE;
   }
 

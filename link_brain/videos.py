@@ -1,6 +1,7 @@
 """下载视频、为旧 RAW 新建版本；转写作为独立命令，不阻塞导入。"""
 from __future__ import annotations
 import os
+import tempfile
 import shutil
 import subprocess
 import time
@@ -268,6 +269,9 @@ def transcribe(row, *, rescreen=False, deadline=None):
         with storage.file_lock(f"transcribe-{row['item_id']}", wait_s=0, owner="videos.transcribe"):
             holding = True
             return _transcribe_one(row, rescreen=rescreen, deadline=deadline)
+    except storage.ObjectGone:
+        # 转写途中这篇被删了（或删除中）：结果丢弃，不计失败、不登记问题、不中止整批
+        return {'item_id': row['item_id'], 'status': 'skipped', 'error': '已删除或正在删除'}
     except storage.LockBusy:
         if holding:
             raise
@@ -278,11 +282,27 @@ def _transcribe_one(row, *, rescreen=False, deadline=None):
     obj=storage.object_dir(row['source'],row['source_id'])
     output=obj/'derived/transcript.json'
     partial_path=obj/'derived/transcript-partial.json'
-    meta=storage.read_json(obj/'meta.json')
-    manifest=storage.read_json(storage.raw_dir(row['source'],row['source_id'],meta['current_version'])/'manifest.json')
-    entry=next((m for m in manifest['media'] if m['role']=='video' and m.get('file')),None)
-    duration=_duration(row, meta)
-    prev=storage.read_json(output) if output.exists() else {}
+    epoch = storage.object_epoch(row["source"], row["source_id"])
+
+    def current():
+        return storage.write_back(row["source"], row["source_id"], epoch=epoch)
+
+    def guarded_write(path, doc):
+        with current():
+            storage.write_json(path, doc)
+
+    with current():
+        try:
+            meta = storage.read_json(obj/'meta.json')
+        except FileNotFoundError:
+            missing = (obj/'meta.json').relative_to(storage.vault_root()).as_posix()
+            result = {'status':'failed','code':'PERMANENT.META_MISSING','error':f'存档缺 meta.json：{missing}'}
+            _report(row, result)
+            return {'item_id': row['item_id'], **result}
+        manifest=storage.read_json(storage.raw_dir(row['source'],row['source_id'],meta['current_version'])/'manifest.json')
+        entry=next((m for m in manifest['media'] if m['role']=='video' and m.get('file')),None)
+        duration=_duration(row, meta)
+        prev=storage.read_json(output) if output.exists() else {}
     if rescreen and prev.get('status') in ('no_speech','no_audio') and (prev.get('screen') or {}).get('status')!='ok':
         prev.pop('screen',None)  # 当场自愈（问题列表「现在修」）：没人声 / 没音轨、上次也没读出字幕的，重读一次画面字幕
     if speech_done(prev):
@@ -290,12 +310,13 @@ def _transcribe_one(row, *, rescreen=False, deadline=None):
         if not (entry and screen_stale(prev, duration) and _wants_screen(prev)):
             return {'item_id':row['item_id'],'status':'hit'}
         out = {"item_id": row["item_id"], "status": "ok"}
-        _scan_screen(obj / entry["file"], duration, deadline, output, prev, out)
+        _scan_screen(obj / entry["file"], duration, deadline, output, prev, out, write=guarded_write)
         if out["screen"] == "deferred":
             out["status"] = "deferred"
             return out
-        _report(row, out if out["status"] == "failed" else prev)
-        render.render_object(row['source'],row['source_id'])
+        with current():
+            _report(row, out if out["status"] == "failed" else prev)
+            render.render_object(row['source'],row['source_id'])
         return out
     if not entry:return {'item_id':row['item_id'],'status':'no_video'}
     now=_now()
@@ -310,7 +331,8 @@ def _transcribe_one(row, *, rescreen=False, deadline=None):
         got=asr.not_running(cfg) if cfg else providers.skipped_for('asrAI')
         why=got['error']+(f"（当场拉起：{_ASR_START['note']}）" if cfg and _ASR_START['note'] else '')
         result={'status':'skipped','code':got['code'],'error':why}
-        _report(row,result)
+        with current():
+            _report(row,result)
         return {'item_id':row['item_id'],'status':'skipped','error':got['error']}
     import shutil
     ff = 'ffmpeg'
@@ -322,7 +344,9 @@ def _transcribe_one(row, *, rescreen=False, deadline=None):
                 ff = _b
         except Exception:  # noqa: BLE001
             pass
-    audio=obj/'derived/transcript-audio.wav';audio.parent.mkdir(exist_ok=True)
+    # 中间音轨不放在对象下，删除时不把临时文件搬到回收站。
+    workspace = tempfile.TemporaryDirectory()
+    audio = Path(workspace.name) / 'audio.wav'
     # 1209：长视频（B 站几小时的）抽音轨要更久；上限 15 分钟，留在夜跑这一步 25 分钟的硬限以内
     extract_timeout=min(900,max(180,int((duration or 0)/20)))
     try:
@@ -342,7 +366,7 @@ def _transcribe_one(row, *, rescreen=False, deadline=None):
                 result=_failed(prev,'抽音轨失败：'+(_last_line(err) or f'ffmpeg 退出码 {exc.returncode}'),now)
         else:
             result=_speech(audio,prev,now,cfg,resume=resume,deadline=deadline,
-                           on_progress=lambda p: storage.write_json(partial_path,p))
+                           on_progress=lambda p: guarded_write(partial_path,p))
     except subprocess.TimeoutExpired as exc:
         if wait<extract_timeout:
             result={'status':'partial','prep':'audio'}   # 预算截的：和语音转到一半一样按待续处理
@@ -351,7 +375,7 @@ def _transcribe_one(row, *, rescreen=False, deadline=None):
                            'TRANSIENT.STEP_TIMEOUT')
     except (subprocess.SubprocessError,OSError) as exc:
         result=_failed(prev,f'{type(exc).__name__}: {exc}'[:300],now)
-    finally:audio.unlink(missing_ok=True)
+    finally:workspace.cleanup()
     if result['status']=='partial':
         # 1209：长音频到时限只转了一部分——进度已逐段存进 transcript-partial.json，下次从断点接着转；不算失败
         # S4：抽音轨被预算截停（prep=audio）同样待续；超长视频若单次抽音轨就超过可用预算，见 DEROT-S4-HANDOFF 未完成项
@@ -361,7 +385,8 @@ def _transcribe_one(row, *, rescreen=False, deadline=None):
         return out
     if result['status']=='skipped':
         # 识别服务半路没了（探测时还在）：不写 transcript.json，下次再来
-        _report(row,result)
+        with current():
+            _report(row,result)
         return {'item_id':row['item_id'],'status':'skipped','error':result.get('error')}
     old_screen=prev.get('screen') or {}
     rescan=_wants_screen(result)
@@ -370,22 +395,24 @@ def _transcribe_one(row, *, rescreen=False, deadline=None):
         result['screen']=old_screen
         rescan=screen_stale(prev,duration)
     # S4 §5.3：语音结论先落盘，再做画面 OCR——OCR 被预算 / 外限停掉也不丢已转好的语音
-    storage.write_json(output,result)
-    if result['status'] in DONE_STATUSES:
-        partial_path.unlink(missing_ok=True)   # 转完了，断点进度不再要；失败的留着，重试接着转
+    with current():
+        storage.write_json(output,result)
+        if result['status'] in DONE_STATUSES:
+            partial_path.unlink(missing_ok=True)   # 转完了，断点进度不再要；失败的留着，重试接着转
     out = {"item_id": row["item_id"], "status": result["status"], "chars": len(result["text"])}
     for key in ("error", "retry_after"):
         if result.get(key):
             out[key] = result[key]
     if rescan:
-        _scan_screen(obj / entry["file"], duration, deadline, output, result, out)
-    if out.get("screen") != "deferred" or result["status"] == "failed":
-        _report(row, out if out["status"] != result["status"] else result)
-    render.render_object(row['source'],row['source_id'])
+        _scan_screen(obj / entry["file"], duration, deadline, output, result, out, write=guarded_write)
+    with current():
+        if out.get("screen") != "deferred" or result["status"] == "failed":
+            _report(row, out if out["status"] != result["status"] else result)
+        render.render_object(row['source'],row['source_id'])
     return out
 
 
-def _scan_screen(video, duration, deadline, output, speech, out):
+def _scan_screen(video, duration, deadline, output, speech, out, write=None):
     """语音结论独立保留，画面重扫失败或延期不能覆盖已有文字。"""
     from .screentext import extract
     screen = {"status": "deferred"} if _short(deadline) else extract(video, duration=duration, deadline=deadline)
@@ -398,7 +425,7 @@ def _scan_screen(video, duration, deadline, output, speech, out):
         out["screen_chars"] = len(screen.get("text", ""))
     if status == "ok" or (speech.get("screen") or {}).get("status") != "ok":
         speech["screen"] = screen
-        storage.write_json(output, speech)
+        (write or storage.write_json)(output, speech)
 
 
 def _select(row, *, now, named=False, rescreen=False, screen_on=None):
@@ -457,7 +484,8 @@ def _plan(rows, *, named=False, rescreen=False):
 def run(args):
     started=time.monotonic()
     conn=index.connect()
-    rows=conn.execute("SELECT * FROM objects WHERE kind='video'").fetchall();conn.close()
+    rows=index.live_objects(conn, where="o.kind='video'", order="")
+    conn.close()
     if args.target:rows=[r for r in rows if r['item_id']==args.target]
     if not args.transcribe:
         results=[]

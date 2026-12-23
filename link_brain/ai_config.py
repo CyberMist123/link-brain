@@ -204,20 +204,20 @@ def with_model(settings: dict[str, Any], name: str = '') -> dict[str, Any]:
     # 1001（审计 C-3）：继承来的仓外密钥文件（keyFile/keyField）只属于 textAI 自己那个接口。
     # 条目自带 apiKey、或指向别的接口地址时，一律不带过去——否则 DeepSeek 的 key 会被当 Bearer 发给别家。
     # （条目地址和 textAI 一样、自己又没填 key 的，照旧用那份密钥文件：用户的 DeepSeek 条目就是这样。）
-    own_key = any(str(keep.get(key) or '').strip() for key in ('apiKey', 'keyFile', 'apiKeyEnv'))
+    own_key = any(str(keep.get(key) or '').strip() for key in ('apiKey', 'keyFile', 'apiKeyEnv', 'keyPool'))
     host = endpoint_host(keep.get('endpoint') or base.get('endpoint') or '')
     other_endpoint = host != endpoint_host(base.get('endpoint') or '')
     if entry.get('mode') == 'http' and not own_key and other_endpoint and host not in LOOPBACK:
         return {**settings, 'modelFallback': {'name': name, 'reason': 'no_key_other_host', 'host': host}}
     if own_key or other_endpoint:
-        for key in ('apiKey', 'apiKeyEnv', 'keyFile', 'keyField'):
+        for key in ('apiKey', 'apiKeyEnv', 'keyFile', 'keyField', 'keyPool'):
             base.pop(key, None)
     if (own_key or other_endpoint) and 'keyFile' not in keep:
         base.pop('keyFile', None)
         base.pop('keyField', None)
     if other_endpoint and not own_key:
         base.pop('apiKey', None)  # textAI 自己填的 key 同理，不发给别的接口
-    return {**settings, 'textAI': {**base, **keep}}
+    return {**settings, 'textAI': {**base, **keep}, '_askEntry': name}
 
 
 def describe_model(settings: dict[str, Any], name: str = '') -> dict[str, Any]:
@@ -231,6 +231,8 @@ def describe_model(settings: dict[str, Any], name: str = '') -> dict[str, Any]:
     if cfg.get('mode') == 'http':
         if cfg.get('apiKey'):
             key = 'own' if not inherited and entry.get('apiKey') else 'inherit-key'
+        elif cfg.get('keyPool'):
+            key = 'pool'
         elif cfg.get('keyFile'):
             key = 'file' if not inherited and entry.get('keyFile') else 'inherit-file'
         elif cfg.get('apiKeyEnv'):

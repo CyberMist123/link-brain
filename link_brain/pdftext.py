@@ -102,6 +102,7 @@ def convert_object_attachments(
     except (OSError, ValueError):
         meta = {}
     item_id = meta.get("item_id") or f"{source_key}-{source_id}"
+    epoch = storage.object_epoch(source_key, source_id)
     results = []
     for doc_id, record in attachments_mod.load_downloaded(source_key, source_id).items():
         path = storage.attachments_dir_of(object_dir) / (record.get("file") or "")
@@ -119,7 +120,8 @@ def convert_object_attachments(
             except (OSError, UnicodeDecodeError):
                 old = ""
             if old and neutralize(old) != old:
-                storage.atomic_write_text(out, neutralize(old))
+                with storage.write_back(source_key, source_id, epoch=epoch):
+                    storage.atomic_write_text(out, neutralize(old))
             results.append({"doc_id": doc_id, "status": "already", "path": str(out)})
             continue
         # 1001（审计 attach-4）：同一份字节已经转失败过（加密 / 损坏）就别每晚再 OCR 一遍；换了文件或 --force 才重试
@@ -138,33 +140,34 @@ def convert_object_attachments(
             # 10-04 当场自愈：临时故障（OCR 引擎没起来 / 超时 / 意外异常）歇几秒当场再转一次，不等退避到明晚
             time.sleep(CONVERT_RETRY_SECONDS)
             outcome = _convert_once(path, force_ocr=force_ocr, verbose=verbose)
-        if outcome["status"] == "skipped":
-            # 没开（附件转换关了 / 扫描件但 OCR 没开）：不算失败、不标 conversion_failed，开了以后下次自然转
-            problems.report("attachments.convert", outcome.get("code") or "SKIPPED.NOT_CONFIGURED",
-                            f"{record.get('name') or path.name}：{outcome['note']}", action="skipped")
-            results.append({"doc_id": doc_id, "status": "skipped", "note": outcome["note"],
-                            "code": outcome.get("code") or "SKIPPED.NOT_CONFIGURED"})
-            continue
-        if outcome["status"] != "ok":
-            code = outcome.get("code") or "TRANSIENT.SERVICE_BUSY"
-            next_at = attachments_mod.mark_conversion(source_key, source_id, doc_id, outcome["note"], code=code, now=now)
-            problems.report("attachments.convert", code, f"{record.get('name') or path.name}：{outcome['note']}",
-                            item_id=item_id, title=meta.get("title"), next_at=next_at)
-            results.append({"doc_id": doc_id, "status": "failed", "note": outcome["note"], "code": code,
-                            "next_at": next_at})
-            _synclog_convert(item_id, meta, False, f"{record.get('name') or path.name} 没转成文字：{outcome['note']}", code)
-            continue
-        out.parent.mkdir(parents=True, exist_ok=True)
-        from .mdsafe import neutralize  # 1001 C-2：附件全文是别人写的，落盘前打断 Dataview 可执行形态
-        storage.atomic_write_text(out, neutralize(outcome["markdown"]))
-        attachments_mod.mark_conversion(source_key, source_id, doc_id, None,
-                                        partial_pages=int(outcome.get("partial") or 0))
-        problems.resolve("attachments.convert", item_id)
-        _synclog_convert(item_id, meta, True)
-        results.append(
-            {"doc_id": doc_id, "status": "ok", "method": outcome["method"],
-             "note": outcome["note"], "path": str(out)}
-        )
+        with storage.write_back(source_key, source_id, epoch=epoch):
+            if outcome["status"] == "skipped":
+                # 没开（附件转换关了 / 扫描件但 OCR 没开）：不算失败、不标 conversion_failed，开了以后下次自然转
+                problems.report("attachments.convert", outcome.get("code") or "SKIPPED.NOT_CONFIGURED",
+                                f"{record.get('name') or path.name}：{outcome['note']}", action="skipped")
+                results.append({"doc_id": doc_id, "status": "skipped", "note": outcome["note"],
+                                "code": outcome.get("code") or "SKIPPED.NOT_CONFIGURED"})
+                continue
+            if outcome["status"] != "ok":
+                code = outcome.get("code") or "TRANSIENT.SERVICE_BUSY"
+                next_at = attachments_mod.mark_conversion(source_key, source_id, doc_id, outcome["note"], code=code, now=now)
+                problems.report("attachments.convert", code, f"{record.get('name') or path.name}：{outcome['note']}",
+                                item_id=item_id, title=meta.get("title"), next_at=next_at)
+                results.append({"doc_id": doc_id, "status": "failed", "note": outcome["note"], "code": code,
+                                "next_at": next_at})
+                _synclog_convert(item_id, meta, False, f"{record.get('name') or path.name} 没转成文字：{outcome['note']}", code)
+                continue
+            out.parent.mkdir(parents=True, exist_ok=True)
+            from .mdsafe import neutralize  # 1001 C-2：附件全文是别人写的，落盘前打断 Dataview 可执行形态
+            storage.atomic_write_text(out, neutralize(outcome["markdown"]))
+            attachments_mod.mark_conversion(source_key, source_id, doc_id, None,
+                                            partial_pages=int(outcome.get("partial") or 0))
+            problems.resolve("attachments.convert", item_id)
+            _synclog_convert(item_id, meta, True)
+            results.append(
+                {"doc_id": doc_id, "status": "ok", "method": outcome["method"],
+                 "note": outcome["note"], "path": str(out)}
+            )
     return results
 
 
@@ -200,13 +203,13 @@ def run(args) -> int:
 
     failed = False
     for source_key, source_id in targets:
-        results = convert_object_attachments(
-            source_key,
-            source_id,
-            force=getattr(args, "force", False),
-            force_ocr=getattr(args, "force_ocr", False),
-            verbose=getattr(args, "verbose", False),
-        )
+        try:
+            results = convert_object_attachments(
+                source_key, source_id, force=getattr(args, "force", False),
+                force_ocr=getattr(args, "force_ocr", False), verbose=getattr(args, "verbose", False),
+            )
+        except storage.ObjectGone:
+            continue
         for r in results:
             if r["status"] == "ok":
                 print(f"{source_id}  ↳ {r['path']}  [{r['method']}] {r['note']}", file=sys.stderr)

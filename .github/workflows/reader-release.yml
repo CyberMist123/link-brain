@@ -4,6 +4,9 @@
 #   go vet，交叉编译 Windows x64 的 link-brain-reader.exe + relatedfile.exe，连同两份许可证打成 zip，算 sha256，发成 GitHub Release。
 # 怎么用：打一个 `reader-v<版本>` 标签推上来（或在 Actions 页手动跑、填版本号）。发完把 Release 里的下载地址和 sha256
 #   填进 link_brain/sources/xiaohongshu/reader_install.py 的 RELEASE_URL / RELEASE_SHA256（另一个小提交），插件引导的「下载读取组件」才能点。
+# 三条路（1223 #6）：① 手动跑、不勾 publish（默认）= 只出候选包：编译 + 打包 + 核对文件，传成 Actions artifact，不建标签、不发 Release；
+#   ② 手动跑并勾上 publish = 正式发：标签由 action 建在本次提交上；③ 推 `reader-v*` 标签 = 正式发（和以前一样）。
+#   候选包要登录 GitHub 才能下，不能当匿名安装源；notes.md 里的下载地址是正式发之后才有效的地址。
 # 不做什么：不跑上游的 Go 测试（一部分要真浏览器）；不发 macOS / Linux（KNOWN_NAMES 已经认不带 .exe 的名字，以后要发只加一个 matrix 项）。
 name: reader-release
 
@@ -15,16 +18,34 @@ on:
       version:
         description: "版本号（如 0.2.0；产出标签 reader-v<版本>）"
         required: true
+      publish:
+        description: "正式发布（建标签 + 发 Release）。不勾 = 只构建候选包，传成 Actions artifact"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   build:
-    name: 编译读取组件（windows/amd64）并发 Release
+    name: 编译读取组件（windows/amd64），正式模式发 Release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # 推标签 = 正式发；手动跑只有勾了 publish 才发，默认只出候选包（见文件头「三条路」）
+      - name: 发布模式
+        id: mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.publish }}" = "true" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "模式：正式发布"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "模式：只构建候选包（不建标签、不发 Release）"
+          fi
 
       - name: 版本号与上游基线
         id: meta
@@ -37,7 +58,8 @@ jobs:
             ver="${GITHUB_REF_NAME#reader-v}"
           fi
           [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "版本号不合法：$ver"; exit 1; }
-          read -r repo sha < <(grep -v '^#' reader/UPSTREAM | grep -v '^\s*$' | head -1)
+          # 1223：UPSTREAM 在仓库里是 CRLF，Linux 上 read 会把行尾 \r 留在 sha 末尾（41 位）被下面拒掉；先只去掉行尾那一个 \r（#5）
+          read -r repo sha < <(sed 's/\r$//' reader/UPSTREAM | grep -v '^#' | grep -v '^\s*$' | head -1)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "reader/UPSTREAM 里的提交不是 40 位 sha：$sha"; exit 1; }
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "tag=reader-v$ver" >> "$GITHUB_OUTPUT"
@@ -100,23 +122,72 @@ jobs:
           set -euo pipefail
           sha="$(cut -d' ' -f1 dist/${{ steps.meta.outputs.asset }}.sha256)"
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.meta.outputs.tag }}/${{ steps.meta.outputs.asset }}"
+          releases="https://github.com/${GITHUB_REPOSITORY}/releases"
+          guide="https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/WINDOWS-BETA-CHECKLIST.md"
+          # 1223 #8：这段是用户在下载页看到的。普通用户只需要知道「不用从这里下」；
+          # 维护者发版后要回填的两行写进下面的步骤摘要，不放进用户可见说明
           cat > dist/notes.md <<MD
           读取组件 link-brain-reader ${{ steps.meta.outputs.version }}，Windows x64 预编译件（link-brain-reader.exe + relatedfile.exe）。
+
+          **普通用户不用从这里下载。** 先到 [Releases]($releases) 找最新的 \`v<版本>\` link-brain 主 Release（不是 \`reader-v*\`），照那里的说明装好 Obsidian 插件；插件会自动下载并校验与主版本配套的读取组件。步骤见 [Windows 安装与排障指南]($guide)。
 
           - 上游：${{ steps.meta.outputs.repo }} @ \`${{ steps.meta.outputs.sha }}\`，打的是本仓库 \`reader/link-brain-reader.patch\`（提交 \`${GITHUB_SHA}\`）
           - sha256：\`$sha\`
           - 许可证：上游与补丁 Apache-2.0；\`third_party/headless_browser\` MIT（包内附两份 LICENSE）
 
-          装法（任选）：
-          1. 插件首次引导里点「下载读取组件」（要先把下面两行填进程序）；
-          2. 命令行：\`python -m link_brain reader install --url $url --sha256 $sha\`
-          3. 手动：解压后把两个 exe 放进 \`%USERPROFILE%\\.link-brain\\bin\\\`。
-
-          发完要做的一件事：把 \`link_brain/sources/xiaohongshu/reader_install.py\` 里的 \`RELEASE_URL\` 填成 \`$url\`、\`RELEASE_SHA256\` 填成 \`$sha\`。
+          不经插件、自己装（任选）：
+          1. 命令行（已装好 link-brain 后端，各系统通用）：\`python -m link_brain reader install --url $url --sha256 $sha\`
+          2. 手动（Windows）：解压后把两个 exe 放进 \`%USERPROFILE%\\.link-brain\\bin\\\`。
           MD
           cat dist/notes.md
+          {
+            echo "### 维护者：正式发布后要做的一件事"
+            echo
+            echo "把 \`link_brain/sources/xiaohongshu/reader_install.py\` 里的 \`RELEASE_URL\` 填成 \`$url\`、\`RELEASE_SHA256\` 填成 \`$sha\`（另一个小提交）。候选包模式下这两个值还不能用。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # 两种模式都核：zip / sha256 / 说明三件在、校验和对得上、zip 里两个 exe + 两份许可证 + VERSION.txt 都在
+      - name: 核对产物齐全
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="${{ steps.meta.outputs.asset }}"
+          for f in "dist/$asset" "dist/$asset.sha256" dist/notes.md; do
+            [ -s "$f" ] || { echo "::error::缺文件或为空：$f"; exit 1; }
+          done
+          (cd dist && sha256sum -c "$asset.sha256")
+          listing="$(unzip -Z1 "dist/$asset")"
+          for f in link-brain-reader.exe relatedfile.exe LICENSE-xiaohongshu-mcp.txt LICENSE-headless_browser.txt VERSION.txt; do
+            grep -qx "$f" <<<"$listing" || { echo "::error::zip 里缺 $f"; exit 1; }
+          done
+          echo "产物齐全：$asset（$(wc -c < "dist/$asset") 字节）"
+
+      - name: 上传候选包（Actions artifact，不是 Release）
+        if: steps.mode.outputs.publish != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: reader-candidate-${{ steps.meta.outputs.version }}
+          path: |
+            dist/${{ steps.meta.outputs.asset }}
+            dist/${{ steps.meta.outputs.asset }}.sha256
+            dist/notes.md
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 候选包摘要
+        if: steps.mode.outputs.publish != 'true'
+        shell: bash
+        run: |
+          {
+            echo "### 读取组件候选包 ${{ steps.meta.outputs.version }}（未发布）"
+            echo
+            echo "- 没建标签、没发 Release；文件在本次运行的 artifact \`reader-candidate-${{ steps.meta.outputs.version }}\`（保留 14 天，要登录 GitHub 才能下）"
+            echo "- \`notes.md\` 里的下载地址要等正式发布后才有效；候选包不能当匿名安装源"
+            echo "- 核过：zip / sha256 / 说明三件齐，校验和对得上，zip 内两个 exe、两份许可证和 VERSION.txt 都在"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 发 Release
+        if: steps.mode.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}

@@ -104,6 +104,9 @@ def default_steps() -> list[Step]:
     ]
 
 
+GAP_HOURS = 6
+
+
 def choose_tab(now):
     """准入和旧账本给出上次尝试，可信读取另看实际结果。只在夜跑入口选一次。"""
     from . import sync_state
@@ -131,12 +134,11 @@ def choose_tab(now):
         if "favorites" in scopes:
             # 1213：scopes 标明这是开跑前就在的收藏限制（_classify 据此和「本趟新撞」分开）
             return decision("snapshot", 3, "收藏页签受限，未读收藏列表，只按名单补抓", scopes=sorted(s for s in scopes if s))
-        if last and now - max(last.values()) < timedelta(hours=20):
-            return decision("snapshot", 0, "距上次开页不足 20 小时，未读收藏列表",
-                            next_allowed_at=(max(last.values()) + timedelta(hours=20)).isoformat())
-        cutoff = now - timedelta(hours=72)
-        if trusted and trusted > cutoff and last.get("boards", cutoff) <= cutoff:
-            return decision("albums", 0, "本晚专辑轮值，未读收藏列表，下次夜跑再判断")
+        # 1221 作者：夜跑每晚读收藏列表（和 12/12 以前一样），不再轮专辑（专辑手动读）。
+        # 只在夜跑前 6 小时内刚开过收藏 / 专辑页签时跳过一晚：晚上 10 点前手动同步不影响凌晨 4 点
+        if last and now - max(last.values()) < timedelta(hours=GAP_HOURS):
+            return decision("snapshot", 0, f"距上次开页不足 {GAP_HOURS} 小时，未读收藏列表",
+                            next_allowed_at=(max(last.values()) + timedelta(hours=GAP_HOURS)).isoformat())
         return decision("favorites", 0, "本晚读收藏列表")
     except accounts.AccountBusyError:
         return decision("stop", 6, "账号释放未确认，暂停用号", released=False)

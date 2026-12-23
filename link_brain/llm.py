@@ -474,13 +474,17 @@ def alternate_summary_config(primary: dict[str, Any], settings: dict[str, Any]) 
     return None if sig(alt) == sig(primary) else alt
 
 
-def extract(source_key: str, source_id: str, *, force: bool = False, verbose: bool = False) -> dict[str, Any]:
+def extract(source_key: str, source_id: str, *, force: bool = False, verbose: bool = False,
+            epoch: str | None = None) -> dict[str, Any]:
     from . import usage  # 1016：这篇的概要调用记在「概要」名下、按篇计数
+    if epoch is None:
+        epoch = storage.object_epoch(source_key, source_id)
     with usage.tag("summary", item=source_id):
-        return _extract(source_key, source_id, force=force, verbose=verbose)
+        return _extract(source_key, source_id, force=force, verbose=verbose, epoch=epoch)
 
 
-def _extract(source_key: str, source_id: str, *, force: bool = False, verbose: bool = False) -> dict[str, Any]:
+def _extract(source_key: str, source_id: str, *, force: bool = False, verbose: bool = False,
+             epoch: str | None = None) -> dict[str, Any]:
     """跑一次小模型派生，写 `derived/extracted.json` 并返回它。
 
     `force=False` 且已有 `status=ok` 的结果时直接返回，不重复花钱。
@@ -524,7 +528,8 @@ def _extract(source_key: str, source_id: str, *, force: bool = False, verbose: b
         doc = {"schema_version": 1, "status": "skipped", "version": version, "code": "SKIPPED.NOT_CONFIGURED",
                "generated_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
                "error": reason, "data": None}
-        storage.write_json(extracted_path(source_key, source_id), doc)
+        with storage.write_back(source_key, source_id, epoch=epoch):
+            storage.write_json(extracted_path(source_key, source_id), doc)
         problems.report("enrich.summary", "SKIPPED.NOT_CONFIGURED",
                         f"归档概要没生成：{reason}（设置 → AI 配好后会自动补）", action="skipped")
         return doc
@@ -560,6 +565,8 @@ def _extract(source_key: str, source_id: str, *, force: bool = False, verbose: b
         if verbose:
             print(f"[llm] {meta['item_id']} 第 {attempts} 次调用", file=sys.stderr)
         ask = instruction + (STRICT_JSON_SUFFIX if strict and code == "PERMANENT.MODEL_OUTPUT_INVALID" else "")
+        if storage.object_epoch(source_key, source_id) != epoch:
+            raise storage.ObjectGone(source_key, source_id)
         result = providers.call_with_pool(cfg_now, lambda c: call_model(ask, input_text, c))
         if result.get("status") != "ok":
             error = result.get("error") or "模型调用失败"
@@ -622,7 +629,8 @@ def _extract(source_key: str, source_id: str, *, force: bool = False, verbose: b
                              or ai_health.is_api_failure({"code": code, "api_error": bool(result.get("api_error"))}))
     if api_side:
         doc["api_error"] = True  # 接口那一侧的事，不是这篇的：enrich 不给这篇记失败次数（见 enrich._child）
-    storage.write_json(extracted_path(source_key, source_id), doc)
+    with storage.write_back(source_key, source_id, epoch=epoch):   # D：模型回来了，这篇还在才写（删了不建回 derived/）
+        storage.write_json(extracted_path(source_key, source_id), doc)
     if data:
         problems.resolve("enrich.summary", item_id)
         problems.resolve("enrich.summary", None, "SKIPPED.NOT_CONFIGURED")

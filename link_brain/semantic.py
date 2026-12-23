@@ -376,10 +376,11 @@ def query_vector(question: str):
     question = (question or "").strip()
     if not question:
         return None
-    if question in _QUERY_VEC_CACHE:
-        _QUERY_VEC_CACHE.move_to_end(question)
-        return _QUERY_VEC_CACHE[question]
     cfg = load_config()
+    cache_key = (question, cfg.get("endpoint"), cfg.get("model"), cfg.get("dimensions"))
+    if cache_key in _QUERY_VEC_CACHE:
+        _QUERY_VEC_CACHE.move_to_end(cache_key)
+        return _QUERY_VEC_CACHE[cache_key]
     try:
         vec = _post_embeddings([question[:2000]], cfg, timeout=cfg["query_timeout_sec"])[0]
     except Exception:  # noqa: BLE001 - 查询侧任何失败都退纯词法
@@ -389,7 +390,7 @@ def query_vector(question: str):
     if not n:
         return None
     arr = arr / n
-    _QUERY_VEC_CACHE[question] = arr
+    _QUERY_VEC_CACHE[cache_key] = arr
     while len(_QUERY_VEC_CACHE) > _QUERY_VEC_CACHE_MAX:
         _QUERY_VEC_CACHE.popitem(last=False)
     return arr

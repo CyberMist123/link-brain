@@ -164,3 +164,10 @@ def test_status_has_stdio_snippet(tmp_path):
     data.write_text(json.dumps({"remote": {"enabled": False}}), "utf-8")
     out = rcli.status(str(data), str(tmp_path / "remote"))
     assert "link_brain" in out["stdio"]["json"] and out["stdio"]["claude_code"].startswith("claude mcp add")
+
+
+@pytest.mark.parametrize("tool", [mt.history, mt.skills])
+def test_closed_archive_hides_private_context(vault, tool):
+    ctx = mt.Ctx(policy=Policy.build(vault, []), local=False, who="test")
+    with pytest.raises(Denied):
+        tool(ctx, {})

@@ -75,6 +75,11 @@ class Ctx:
     policy: Policy
     local: bool = True
     who: str = "本机"
+    allow_model: bool = False
+
+    @property
+    def model_enabled(self):
+        return self.local or self.allow_model
 
 
 # ---------------------------------------------------------------- 小工具
@@ -316,7 +321,7 @@ def search(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     if detail not in ("hits", "brief"):
         raise Denied("INVALID_ARGUMENT", "detail 只能是 hits 或 brief")
     pol = ctx.policy
-    library = rtools._library_candidates(pol, query, filters) if pol.xhs else []
+    library = rtools._library_candidates(pol, query, filters, semantic=ctx.model_enabled) if pol.xhs else []
     # 带过滤条件时只搜收藏库（文件夹没有作者 / 收藏时间）
     folders = [] if filters or not query else rtools._search_folders(pol, query, rtools.SCAN_FILES_MAX, ("Web/Xiaohongshu",) if pol.xhs else ())
     total = len(library) + len(folders)
@@ -340,7 +345,7 @@ def search(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
             f = folders[pos - len(library)]
             rows.append({"title": f["title"], "path": _abs(ctx, f["path"])})
         pos += 1
-    if offset == 0:
+    if offset == 0 and pol.xhs:
         try:
             label = query or (("过滤：" + json.dumps(filters, ensure_ascii=False)) if filters else "浏览全部")
             record_search(label, [r["title"] for r in rows], total, ctx.who)
@@ -348,6 +353,8 @@ def search(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
             print(f"[mcp] 搜索历史没写上：{errtext(exc)}", file=sys.stderr)
     out = {"found": total, "offset": offset, "next_offset": pos if pos < total else None, "results": rows,
            **({"filters": filters} if filters else {})}
+    if not pol.xhs:
+        return out
     if not total and filters.get("album"):
         names = _album_names()
         out["note"] = (f"没有在「{filters['album']}」专辑里的篇；用户的专辑：" + "、".join(names[:30])) if names \
@@ -580,11 +587,11 @@ def files(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- topics
 
-def _live_hits(t: dict[str, Any], items: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """当场按这个主题重算命中（和目录重建同一个 topics.memberships：词法 + 本地向量库，不调外部接口）。算不了 → None。"""
+def _live_hits(t: dict[str, Any], items: list[dict[str, Any]], *, allow_model=True) -> list[dict[str, Any]] | None:
+    """重算主题命中。未授权模型时只能使用已有向量。"""
     try:
         from . import topics as tmod
-        member = tmod.memberships(items, [t])
+        member = tmod.memberships(items, [t], live=allow_model)
     except Exception:  # noqa: BLE001 - fail-open：退回目录里的旧结果
         return None
     return [it for it in items if t["name"] in member.get(str(it.get("id")), [])]
@@ -599,13 +606,13 @@ def _topics_stale() -> bool:
         return False
 
 
-def _topic_public(t: dict[str, Any], items: list[dict[str, Any]], with_items: bool, live: bool = False) -> dict[str, Any]:
+def _topic_public(t: dict[str, Any], items: list[dict[str, Any]], with_items: bool, live: bool = False, *, allow_model=True) -> dict[str, Any]:
     by_id = {str(it.get("id")): it for it in items}
     srcs = []
     for s in t.get("sources") or []:
         it = by_id.get(s)
         srcs.append({"id": _short_id(s), "title": (it or {}).get("title") or "（已不在库里）"})
-    hit = _live_hits(t, items) if live else None
+    hit = _live_hits(t, items, allow_model=allow_model) if live else None
     fresh = hit is not None
     if hit is None:
         hit = [it for it in items if t["name"] in (it.get("topics") or []) or str(it.get("id")) in (t.get("sources") or [])]
@@ -659,7 +666,7 @@ def topics(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
         t = tmod.find(tmod.load(), ref) if ref else None
         if not t:
             raise Denied("NOT_FOUND", f"没有这个主题：{ref}；有：{'、'.join(x['name'] for x in tmod.load())}")
-        pub = _topic_public(t, items, True, live=True)
+        pub = _topic_public(t, items, True, live=True, allow_model=ctx.model_enabled)
         return {"topic": pub, "note": "命中篇目是刚刚当场算的" if pub["count_fresh"]
                 else "命中篇目按上次目录重建算（当场重算没成功）" + ("；目录正在后台重建" if _topics_stale() else "")}
     if action not in ("create", "update", "delete"):
@@ -675,13 +682,16 @@ def topics(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
             given = _str_list(args.get("keywords"), "keywords")
             kw_from = "given"
             if not given:
-                given, kw_from = (tmod.expand_keywords(name) or []), "model"
+                if ctx.model_enabled:
+                    given, kw_from = (tmod.expand_keywords(name) or []), "model"
+                else:
+                    given, kw_from = [name], "name"
             topic = {"id": tmod._next_id(current), "name": name,
                      "keywords": tmod.clean_keywords(given, name=name, strict=False) or [name],
                      "sources": _resolve_sources(_str_list(args.get("add_sources"), "add_sources"), items),
                      "created": datetime.now().astimezone().isoformat(timespec="seconds")}
             tmod.save(current + [topic])
-            result: dict[str, Any] = {"created": _topic_public(topic, items, False, live=True), "keywords_from": kw_from}
+            result: dict[str, Any] = {"created": _topic_public(topic, items, False, live=True, allow_model=ctx.model_enabled), "keywords_from": kw_from}
         else:
             t = tmod.find(current, ref)
             if not t:
@@ -714,7 +724,7 @@ def topics(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
                 if new == t:
                     raise Denied("INVALID_ARGUMENT", "没有要改的：给 new_name / add_keywords / remove_keywords / add_sources / remove_sources")
                 tmod.save([new if x["id"] == t["id"] else x for x in current])
-                result = {"updated": _topic_public(new, items, False, live=True)}
+                result = {"updated": _topic_public(new, items, False, live=True, allow_model=ctx.model_enabled)}
     result["catalog"] = rebuild_catalog_async(ctx.policy.root)
     result["note"] = ("这个主题的命中数是刚刚当场算的；目录页 / 其他主题的统计在后台重建，约一两分钟" if action != "delete"
                       else "已删除；目录在后台重建，约一两分钟")
@@ -958,6 +968,8 @@ def recent(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def history(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
+    if not ctx.local and not ctx.policy.xhs:
+        raise Denied("NOT_OPEN", "未共享收藏库，无法读取搜索历史")
     n = _int(args.get("lines"), HISTORY_TAIL_DEFAULT, 1, HISTORY_TAIL_MAX)
     try:
         lines = history_path().read_text(encoding="utf-8").splitlines()
@@ -1101,6 +1113,8 @@ def pwiki(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
 
 def skills(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     """问收藏的技能（1015 第二批）：list = 有哪些（id · 名字 · 一句说明 · 内置 / 用户）；get = 某个技能的正文（写法要求）。只读。"""
+    if not ctx.local and not ctx.policy.xhs:
+        raise Denied("NOT_OPEN", "未共享收藏库，无法读取问收藏技能")
     from . import skills as skills_mod
     action = _str(args, "action", limit=10) or "list"
     if action == "list":
@@ -1339,6 +1353,33 @@ def listed_tools() -> list[dict[str, Any]]:
 
 
 # 旧名字（不在 tools/list 里，老客户端 / 老配置照样能调）
+def remote_tools(scope: str):
+    """每个连接单独裁剪工具说明，保留本机定义。实际操作另由服务端逐次授权。"""
+    grants = scope.split()
+    for tool in listed_tools():
+        name = tool["name"]
+        if name == "ask" and "model" not in grants:
+            continue
+        if name in ("topics", "selections") and "edit" not in grants:
+            schema = tool["inputSchema"]
+            props = {"action": {"type": "string", "enum": ["list", "get"], "default": "list"}}
+            if name == "topics":
+                props["topic"] = {"type": "string", "description": "主题 id 或名字"}
+                desc = "只读星标主题。list 列出主题，get 按 topic 查看。"
+            else:
+                props.update({k: schema["properties"][k] for k in ("ref", "limit")})
+                desc = "只读选集。list 列出选集，get 按 ref 查看。"
+            tool = {**tool, "description": desc, "inputSchema": {**schema, "properties": props},
+                    "annotations": _ann(True)}
+        elif name == "topics" and "model" not in grants:
+            schema = tool["inputSchema"]
+            props = dict(schema["properties"])
+            props["keywords"] = {**props["keywords"], "description": "不填时仅使用主题名"}
+            tool = {**tool, "inputSchema": {**schema, "properties": props},
+                    "description": "列出、查看、新建、修改或删除星标主题。不自动扩词。"}
+        yield tool
+
+
 def _remote_rel(ctx: Ctx, value: Any) -> Any:
     """1218：远程渠道把结果里落在收藏库 / 开放文件夹内的本机绝对路径换成相对路径（旧工具是按本机写的）；本机原样。"""
     if ctx.local:
@@ -1370,7 +1411,7 @@ def _legacy_lb_retrieve(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:
     from . import retrieval
     _require_xhs(ctx)
     q = _str(args, "question", required=True, limit=2000)
-    return retrieval.retrieve_payload(q, _int(args.get("top_k"), 8, 1, 20), _int(args.get("offset"), 0, 0, 10 ** 6))
+    return retrieval.retrieve_payload(q, _int(args.get("top_k"), 8, 1, 20), _int(args.get("offset"), 0, 0, 10 ** 6), semantic=ctx.model_enabled)
 
 
 def _legacy_read_selection(ctx: Ctx, args: dict[str, Any]) -> dict[str, Any]:

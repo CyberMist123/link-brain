@@ -857,7 +857,8 @@ LB.style('lbchat-style', LB.brandFontCss() + `
 .lbchat .lbchat-md h1,.lbchat .lbchat-md h2,.lbchat .lbchat-md h3,.lbchat .lbchat-md h4,.lbchat .lbchat-md table,.lbchat .lbchat-md hr,.lbchat .lbchat-md pre{clear:both;}
 .lbchat .lbchat-md::after{content:'';display:block;clear:both;}
 @media (max-width:640px){.lbchat .lbchat-md .lbchat-float-img{float:none;width:auto;max-width:360px;margin:6px 0;}}
-.lbchat-fail{color:var(--lb-muted);}
+/* 1223 她：失败那一句是状态提示，不是回答正文——和下面「主要依据」、按钮一样大，不再用正文字号 */
+.lbchat .lbchat-md .lbchat-fail{color:var(--lb-muted);font-size:var(--lb-fs-small);line-height:1.6;}
 .lbchat-srcrow.is-removed > a{text-decoration:line-through;color:var(--lb-faint);}
 .lbchat .lbchat-srcrow button.lbchat-src-back{font-size:11.5px;color:var(--lb-faint);}
 .lbchat .lbchat-srcrow button.lbchat-src-back:hover{color:var(--lb-ink);}
@@ -1135,9 +1136,11 @@ button.lbchat-toc-h{max-width:100%;white-space:nowrap;overflow:hidden;text-overf
   .lbchat .lbchat-composer:not(.is-multi):not(.has-scope):not(.has-edit) .lbchat-cbar{flex:none;}
   .lbchat .lbchat-composer .lbchat-send{height:32px;}
 }
-@media (max-width: 560px) {
-  .lbchat .lbchat-composer:not(.is-multi){flex-direction:column;align-items:stretch;}
-  .lbchat .lbchat-composer:not(.is-multi) .lbchat-search{width:100%;}
+.lbchat-host{container-type:inline-size;}
+@container (max-width: 620px) {
+  .lbchat .lbchat-composer:not(.is-multi):not(.has-scope):not(.has-edit){flex-direction:column;align-items:stretch;}
+  .lbchat .lbchat-composer:not(.is-multi):not(.has-scope):not(.has-edit) .lbchat-search{flex:none;width:100%;}
+  .lbchat .lbchat-cbar{flex-wrap:wrap;}
 }
 .lbchat-tocfab{position:absolute;left:0;top:14px;z-index:6;writing-mode:vertical-rl;letter-spacing:.2em;padding:12px 5px!important;height:auto!important;font-size:var(--lb-fs-small)!important;border-radius:0 10px 10px 0!important;border:1px solid var(--lb-line)!important;border-left:0!important;background:var(--lb-soft)!important;color:var(--lb-muted)!important;box-shadow:none!important;cursor:pointer;}
 .lbchat-tocfab:hover{color:var(--lb-ink)!important;}
@@ -1170,9 +1173,10 @@ ${LB.siteHeaderCss()}
 .lbchat .lbchat-titlerow{display:flex;align-items:center;}
 .lbchat .lbchat-title{font-size:44px;line-height:1.02;cursor:default;}
 .lbchat .lbchat-tools{margin-left:auto;display:flex;align-items:center;flex-wrap:nowrap;gap:2px;}
-.lbchat .lbchat-tools button.lbchat-tab{margin-right:14px;padding:4px 0;border-bottom:0!important;font:400 13px/1.2 var(--lb-font-body)!important;color:var(--lb-muted);}
-.lbchat .lbchat-tools button.lbchat-tab.is-on{color:var(--lb-ink);font-weight:600;}
-.lbchat .lbchat-tools .lbchat-hist,.lbchat .lbchat-head .lb-manage{width:44px!important;height:44px!important;padding:0!important;border:0!important;border-radius:999px!important;background:transparent!important;box-shadow:none!important;display:grid;place-items:center;color:var(--lb-ink);}
+.lbchat .lbchat-jumps{flex-wrap:wrap;max-width:100%;}
+.lbchat .lbchat-jumps button.lbchat-tab{border-radius:var(--lb-radius);height:auto;}
+.lbchat .lbchat-jumps button.lbchat-tab.is-on{border-bottom:0!important;box-shadow:inset 0 0 0 1px var(--lb-ink)!important;}
+.lbchat .lbchat-tools .lbchat-hist,.lbchat .lbchat-head .lb-manage{width:36px!important;height:36px!important;padding:0!important;border:0!important;border-radius:999px!important;background:transparent!important;box-shadow:none!important;display:grid;place-items:center;color:var(--lb-ink);}
 .lbchat .lbchat-tools .lbchat-hist:hover,.lbchat .lbchat-head .lb-manage:hover{background:var(--lb-soft)!important;}
 .lbchat .lbchat-tools .lbchat-hist svg{width:20px;height:20px;}
 @media(max-width:760px){.lbchat .lbchat-title{font-size:30px;}.lbchat .lbchat-head{gap:12px;padding:18px 0 14px;}}
@@ -1266,12 +1270,13 @@ const chatTitle = LB.brandTitle(titleRow, 'lbchat-title', 'lbchat-engr');
 lbEvent(app.workspace.on('link-brain:catalog-prefs', () => chatTitle.set()));
 // 1101 作者：问收藏标题旁不要 ＋（设计稿三页都有，这一页不要；导入在浏览收藏页）
 // 1101 作者：问收藏不要页头（COLLECTIONS 不显示）——右上角只写要跳过去的那两页，白底 + 浅阴影的小长方形（以前 .lb-page-nav 当前页那个样子）
-{ const jumps = head.createEl('nav', { cls: 'lb-page-nav lbchat-jumps' });
-  for (const [role, label] of [['catalog', '浏览收藏'], ['wiki', 'WIKI']]) {
-    const b = jumps.createEl('button', { text: label }); b.type = 'button';
-    b.onclick = () => { const p = provider(); if (typeof p?.openLibraryPage === 'function') p.openLibraryPage(role); else LB.openPage(role); };
-  }
-  LB.portalJump(jumps); }
+const jumps = head.createEl('nav', { cls: 'lb-page-nav lbchat-jumps' });
+for (const [role, label] of [['catalog', '浏览收藏'], ['wiki', 'WIKI']]) {
+  const b = jumps.createEl('button', { text: label }); b.type = 'button';
+  if (role === 'wiki') LB.wikiJump(b);
+  b.onclick = () => { const p = provider(); if (typeof p?.openLibraryPage === 'function') p.openLibraryPage(role); else LB.openPage(role); };
+}
+LB.portalJump(jumps);
 const tools = head.createEl('div', { cls: 'lbchat-tools' });
 try { resizeObserver?.observe(head); } catch {}
 let clearBtn = null;
@@ -1292,7 +1297,8 @@ function paintSub() {
 paintSub();
 head.append(sub);   // 1101：数据格式提醒单独一行放在页头最下面（放在字标旁边会把页头撑宽）
 // 1101：页面切换改成页头里的空间切换胶囊（LB.spaceSwitch，上面）；「···」放最右（tabs 建好后挪过去）
-const manage = readOnly ? null : tools.createEl('button', { cls: 'lb-manage', text: '…' });
+const manage = readOnly ? null : tools.createEl('button', { cls: 'lb-manage' });
+if (manage) { manage.type = 'button'; manage.innerHTML = LB.DOTS_SVG; }
 if (manage) manage.onclick = e => provider()?.openAISettingsMenu(e);
 // ⑤ 历史入口（时钟）：点开 = 全部历史对话，按天分组，点一行恢复；可多选删除；顶上「隐私模式」开关
 const histBtn = tools.createEl('button', { cls: 'lbchat-hist', attr: { 'aria-label': '历史对话', title: '历史对话（按天，点一段恢复）' } });
@@ -1427,9 +1433,9 @@ composer.onsubmit = e => {
 // 第二行：对话 / 已保存 切换
 // 1031 她：「对话」不要，只留「已保存」——再点一下「已保存」回到对话（对话钮留着不显示：切栏逻辑照旧用它）
 const tabChat = tools.createEl('button', { cls: 'lbchat-tab', text: '对话' }); tabChat.hidden = true;
-const tabArch = tools.createEl('button', { cls: 'lbchat-tab', text: '已保存' });
+const tabArch = jumps.createEl('button', { cls: 'lbchat-tab', text: '已保存' });
 // 1101 设计稿顺序：已保存 · 历史 · ···
-tools.insertBefore?.(tabChat, histBtn); tools.insertBefore?.(tabArch, histBtn);
+tools.insertBefore?.(tabChat, histBtn);
 if (manage) tools.append(manage);
 // 隐私模式开着时，时钟左边一枚小字「隐私模式」（点它 = 打开历史面板，开关在面板顶上）
 const privTag = tools.createEl('button', { cls: 'lbchat-privtag', text: '隐私模式', attr: { title: '隐私模式：这段对话不进历史（点开历史面板可关掉）' } });
@@ -2769,7 +2775,8 @@ function commitAnswer(info, turn) {
 function failText(e) {
   const kind = e?.kind, code = String(e?.code || ''), detail = String(e?.detail || '').trim();
   if (kind === 'config') return '问答还没配 AI（归档、浏览、搜索不受影响）';
-  if (code === 'NEEDS_HUMAN.AUTH_FAILED') return 'AI 接口拒绝了这把 key：' + (detail || '没说原因');
+  // 1223：后端那句已经说全了（哪把 key、从哪来 / 哪个命令行没登录），不再在前面叠一遍「接口拒绝了这把 key」
+  if (code === 'NEEDS_HUMAN.AUTH_FAILED') return /key|登录|拒绝/i.test(detail) ? detail : 'AI 接口拒绝了这把 key：' + (detail || '没说原因');
   if (/QUOTA_EXCEEDED/.test(code)) return 'AI 接口提示欠费或额度用完';
   if (/HTTP_429/.test(code)) return '接口限流了，过一会儿再试';
   if (/HTTP_5\d\d|HTTP_5XX|NETWORK|STEP_TIMEOUT|SERVICE_BUSY/.test(code) || kind === 'timeout') return '网络或接口暂时没响应';
@@ -2808,6 +2815,7 @@ async function setLane(next) {
   lane = next;
   tabChat.classList.toggle('is-on', lane === 'chat');
   tabArch.classList.toggle('is-on', lane === 'archive');
+  tabArch.setAttribute('aria-pressed', String(lane === 'archive'));
   composer.hidden = readOnly || lane !== 'chat';   // 存档栏用它自己的输入框，顶部搜索只服务对话栏
   closeTocPanel();
   // A12：从别的栏切回对话 → 回到切走前读的那一轮（lastTop），在底部跟随的回到底部
@@ -3423,7 +3431,8 @@ function BOARD_ITEM() { return /^\s*[-*]\s+\*\*(.+?)\*\*\s*(.*)$/; }
 function BOARD_URL() { return /https?:\/\/[^\s<>()（）\[\]【】「」"'，。；、]+/; }
 function BOARD_CITE() { return CITE_IN_TEXT(); }   // 1021：[来源N 段M] 也认；1026：[来源N 图M] / [来源N 段k 图M] 也认
 function boardItem(name, rest) {
-  const cites = [...String(rest).matchAll(BOARD_CITE())].map(m => Number(m[1]));
+  const refs = [...String(rest).matchAll(BOARD_CITE())].map(m => ({ source: Number(m[1]), seg: Number(m[2]) || 0, img: Number(m[3]) || 0 }));
+  const cites = refs.map(r => r.source);
   // 1020：这一条自带的配图（正文图 / 评论区的图），后端换成了同一行里的 ![[路径|配图]]；页面拿它当配图，比帖子封面准
   const img = (String(rest).match(/!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/) || [])[1] || '';
   let text = String(rest).replace(/!\[\[[^\]]*\]\]/g, '').replace(BOARD_CITE(), '').trim();
@@ -3439,7 +3448,7 @@ function boardItem(name, rest) {
   const praise = (body.match(/帖里[:：]\s*([\s\S]*?)(?=[；;]?\s*借鉴[:：]|$)/) || [])[1] || '';
   const why = (body.match(/借鉴[:：]\s*([\s\S]*)$/) || [])[1] || '';
   const clean = s => String(s || '').replace(/[；;。\s]+$/, '').trim();
-  return { name: clean(name.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')), url, cites, img,
+  return { name: clean(name.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')), url, cites, refs, img,
     praise: clean(praise || (why ? '' : body)), why: clean(why) };
 }
 function parseBoard(md) {
@@ -3542,26 +3551,50 @@ function boardMarkSentence(el, m) {
   setTimeout(() => { for (const mk of marks) { const p = mk.parentNode; if (!p) continue; while (mk.firstChild) p.insertBefore(mk.firstChild, mk); p.removeChild(mk); p.normalize?.(); } }, 6000);
   return marks[0] || el;
 }
-async function boardLocate(src, it) {
-  const p = provider();
+async function boardLocate(src, it, asset = '') {
+  const before = readerSnapshot(readerLeaf());
+  const gen = openGen + 1;
   await openNote(src);
-  const box = p?.archiveLeaves?.(root)?.reader?.view?.containerEl;
+  if (gen !== openGen) return false;
+  const leaf = readerLeaf(), box = leaf?.view?.containerEl;
   if (!box) return false;
-  for (let i = 0; i < 25 && !box.querySelector('.lb-note, .lb-body'); i++) await new Promise(r => setTimeout(r, 80));
-  const cands = [...box.querySelectorAll('.lb-body p, .lb-comment-text')].map(el => ({ el, text: el.textContent || '' }));
+  for (let i = 0; i < 120 && !readerShowing(box, leaf, src, before); i++) {
+    await new Promise(r => setTimeout(r, 100));
+    if (gen !== openGen) return false;
+  }
+  if (!readerShowing(box, leaf, src, before)) return false;
+  const media = path => passageTargetIn(box, { field: 'ocr', assets: [LB.rebaseArchivePath(path)] }).el;
+  if (asset) {
+    const el = media(asset);
+    if (!el) return false;
+    for (let up = el.parentElement; up && up !== box; up = up.parentElement) if (up.tagName === 'DETAILS') up.open = true;
+    const carousel = el.closest('.lb-carousel');
+    if (carousel) carousel.scrollLeft = el.closest('.lb-slide').offsetLeft - carousel.querySelector('.lb-slide').offsetLeft;
+    boardScrollWithin(carousel || el, box);
+    el.classList.add('lb-evidence-hit', 'lb-media-hit');
+    setTimeout(() => el.classList.remove('lb-evidence-hit', 'lb-media-hit'), 4500);
+    return true;
+  }
+  const refs = (it.refs || []).filter(r => r.source === Number(src.citation));
+  const segments = (src.excerpts || []).filter(part => refs.some(r => r.seg && r.seg === Number(part.seg)));
+  const comment = /评论区|评论里|楼中楼/.test(it.why || it.praise)
+    || (segments.length && segments.every(part => part.field === 'comments'));
+  const labels = new Set(segments.flatMap(part => part.comment_labels || []));
+  const cands = [...box.querySelectorAll(comment ? '.lb-comment-text' : '.lb-body p, .lb-comment-text')]
+    .filter(el => !comment || !labels.size || !el.closest('[data-cid]') || labels.has(el.closest('[data-cid]').getAttribute('data-cid')))
+    .filter(el => !passageHidden(el, box)).map(el => ({ el, text: el.textContent || '' }));
   try {
     const id = String(src.id || '').replace(/^(?:xhs|bili)-/, '');
     const agRel = src.agent_md ? lbPath(LB.rebaseArchivePath(src.agent_md)) : (id ? LB.arcPath(`xiaohongshu/${id}/derived/agent.md`) : '');
-    const md = agRel ? await app.vault.adapter.read(agRel) : '';
-    const imgs = [...box.querySelectorAll('.lb-slide img')];
+    const md = !comment && agRel ? await app.vault.adapter.read(agRel) : '';
     for (const b of md.split(/\n(?=### 第\d+张（)/)) {
       const m = /^### 第(\d+)张（[^·）]*·\s*([^）\s]+)）/.exec(b);
       if (!m) continue;
-      const img = imgs.find(x => decodeURIComponent(x.getAttribute('src') || '').split('?')[0].endsWith('/' + m[2]));
+      const img = media(m[2]);
       if (img) cands.push({ el: img, text: b.split(/\n## /)[0], img: true });
     }
   } catch {}
-  if (!cands.length) return false;
+  if (gen !== openGen || !cands.length) return false;
   const m = boardMatcher(it, cands.map(c => c.text));
   let best = null;
   cands.forEach((c, i) => { const s = m.score(i); if (!best || s > best.s) best = { ...c, s }; });
@@ -3595,13 +3628,24 @@ async function renderBoard(el, t, board) {
   const jump = (node, src, it) => {
     if (!src) return;
     node.addClass('lbboard-jump'); node.setAttribute('title', '跳到原帖里这一处');
-    node.onclick = e => { e?.stopPropagation?.(); boardLocate(src, it); };
+    node.onclick = e => {
+      e?.stopPropagation?.();
+      const ref = it.refs?.find(r => r.img && r.source === Number(src.citation));
+      if (ref && !it.why) openNote(src, false, it.praise, node, ref);
+      else boardLocate(src, it);
+    };
   };
   const cover = (box, src, label, ghost = false, own = '') => {
     if (own) ghost = false;   // 自带配图的条目总是显示自己的图
     const url = ghost ? '' : own ? boardImgUrl(own) : boardCover(src);
     const c = box.createDiv({ cls: 'lbboard-cover' + (ghost ? ' is-ghost' : url ? '' : ' is-empty') });
     if (ghost) return;
+    const asset = own || src?.cover;
+    if (asset && src) c.onclick = e => {
+      e.stopPropagation();
+      const owner = own && imageSource({ src: own }, t.sources || []);
+      boardLocate(owner?.src || src, null, asset);
+    };
     if (url) { const img = c.createEl('img', { attr: { src: url, alt: '', loading: 'lazy' } }); img.onerror = () => { img.remove(); c.addClass('is-empty'); c.createSpan({ text: label }); }; }
     else c.createSpan({ text: label });
   };
@@ -3677,8 +3721,8 @@ async function renderBoard(el, t, board) {
       const line = main.createDiv({ cls: 'lbboard-line' });
       line.createSpan({ cls: 'lbboard-name', text: it.name });
       if (it.url) line.createEl('a', { cls: 'lbboard-url', text: it.url.replace(/^https?:\/\//, '').replace(/\/$/, ''), attr: { href: it.url, target: '_blank', rel: 'noopener' } });
-      if (it.praise) { const p = main.createDiv({ cls: 'lbboard-text' }); p.createSpan({ cls: 'lbboard-lab', text: '帖里' }); p.appendText(it.praise); jump(p, src, it); }
-      if (it.why) { const p = main.createDiv({ cls: 'lbboard-text is-why' }); p.createSpan({ cls: 'lbboard-lab', text: '借鉴' }); p.appendText(it.why); jump(p, src, it); }
+      if (it.praise) { const p = main.createDiv({ cls: 'lbboard-text' }); p.createSpan({ cls: 'lbboard-lab', text: '帖里' }); p.appendText(it.praise); jump(p, src, { ...it, why: '' }); }
+      if (it.why) { const p = main.createDiv({ cls: 'lbboard-text is-why' }); p.createSpan({ cls: 'lbboard-lab', text: '借鉴' }); p.appendText(it.why); jump(p, src, { ...it, name: '', praise: '' }); }
       sources(main, it);
       clickable(row, src);
     }

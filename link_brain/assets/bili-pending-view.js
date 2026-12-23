@@ -30,7 +30,9 @@ LB.style('lb-bilipick-style', `
 .lbb-titlerow{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;}
 .lbb-title{font-family:var(--lb-font-title);font-style:italic;font-size:30px;font-weight:700;line-height:1.1;}
 .lbb-titlerow .lbb-sp{flex:1;}
-.lbb-wrap .lb-page-nav{grid-column:auto;grid-row:auto;justify-self:auto;}
+.lbb-wrap .lb-page-nav{grid-column:auto;grid-row:auto;justify-self:auto;gap:8px;padding:0;background:transparent;}
+.lbb-wrap .lb-page-nav button{font-size:14px;font-weight:500;background:var(--lb-surface)!important;color:var(--lb-ink);box-shadow:0 1px 4px #0000000c!important;}
+.lbb-wrap .lb-page-nav button:hover{box-shadow:0 2px 8px #00000018!important;}
 .lbb-note{font-size:var(--lb-fs-body);line-height:1.7;color:var(--lb-muted);margin:0;max-width:780px;}
 .lbb-note b{color:var(--lb-ink);font-weight:600;}
 .lbb-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;font-size:var(--lb-fs-small);color:var(--lb-muted);}

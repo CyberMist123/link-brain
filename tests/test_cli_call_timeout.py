@@ -136,3 +136,14 @@ def test_kill_leftovers_ignores_reused_pid_and_reader():
         assert P.kill_leftovers(99, 200.0, {30: 500.0}) == [30, 40]
     finally:
         P.process_table, P._terminate = orig_table, orig_term
+
+
+def test_cli_login_expired_is_needs_human_not_service_busy():
+    """1223：claude -p 的 OAuth 过期，以前报 TRANSIENT.SERVICE_BUSY「服务正忙」，像是等等就好；其实要人去终端登录。"""
+    msg = "Failed to authenticate: OAuth session expired and could not be refreshed"
+    res = text_stream.cli_call("i", "t", {"command": [sys.executable, "-c", f"import sys; sys.stderr.write({msg!r}); sys.exit(1)"]})
+    assert res["status"] == "failed" and res["code"] == "NEEDS_HUMAN.AUTH_FAILED"
+    assert "登录过期" in res["error"] and "OAuth session expired" in res["error"]
+    # 普通失败照旧（不因为含 401 之类就误判成要登录）
+    res = text_stream.cli_call("i", "t", {"command": [sys.executable, "-c", "import sys; sys.stderr.write('HTTP 401 from upstream'); sys.exit(1)"]})
+    assert res["code"] == "TRANSIENT.SERVICE_BUSY"
