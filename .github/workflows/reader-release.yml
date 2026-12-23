@@ -121,21 +121,29 @@ jobs:
           set -euo pipefail
           sha="$(cut -d' ' -f1 dist/${{ steps.meta.outputs.asset }}.sha256)"
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.meta.outputs.tag }}/${{ steps.meta.outputs.asset }}"
+          releases="https://github.com/${GITHUB_REPOSITORY}/releases"
+          guide="https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/WINDOWS-BETA-CHECKLIST.md"
+          # 1223 #8：这段是用户在下载页看到的。普通用户只需要知道「不用从这里下」；
+          # 维护者发版后要回填的两行写进下面的步骤摘要，不放进用户可见说明
           cat > dist/notes.md <<MD
           读取组件 link-brain-reader ${{ steps.meta.outputs.version }}，Windows x64 预编译件（link-brain-reader.exe + relatedfile.exe）。
+
+          **普通用户不用从这里下载。** 先到 [Releases]($releases) 找最新的 \`v<版本>\` link-brain 主 Release（不是 \`reader-v*\`），照那里的说明装好 Obsidian 插件；插件的「一键装好」会自动下载并校验这个组件。步骤见 [Windows 安装与排障指南]($guide)。
 
           - 上游：${{ steps.meta.outputs.repo }} @ \`${{ steps.meta.outputs.sha }}\`，打的是本仓库 \`reader/link-brain-reader.patch\`（提交 \`${GITHUB_SHA}\`）
           - sha256：\`$sha\`
           - 许可证：上游与补丁 Apache-2.0；\`third_party/headless_browser\` MIT（包内附两份 LICENSE）
 
-          装法（任选）：
-          1. 插件首次引导里点「下载读取组件」（要先把下面两行填进程序）；
-          2. 命令行：\`python -m link_brain reader install --url $url --sha256 $sha\`
-          3. 手动：解压后把两个 exe 放进 \`%USERPROFILE%\\.link-brain\\bin\\\`。
-
-          发完要做的一件事：把 \`link_brain/sources/xiaohongshu/reader_install.py\` 里的 \`RELEASE_URL\` 填成 \`$url\`、\`RELEASE_SHA256\` 填成 \`$sha\`。
+          不经插件、自己装（任选）：
+          1. 命令行（已装好 link-brain 后端，各系统通用）：\`python -m link_brain reader install --url $url --sha256 $sha\`
+          2. 手动（Windows）：解压后把两个 exe 放进 \`%USERPROFILE%\\.link-brain\\bin\\\`。
           MD
           cat dist/notes.md
+          {
+            echo "### 维护者：正式发布后要做的一件事"
+            echo
+            echo "把 \`link_brain/sources/xiaohongshu/reader_install.py\` 里的 \`RELEASE_URL\` 填成 \`$url\`、\`RELEASE_SHA256\` 填成 \`$sha\`（另一个小提交）。候选包模式下这两个值还不能用。"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # 两种模式都核：zip / sha256 / 说明三件在、校验和对得上、zip 里两个 exe + 两份许可证 + VERSION.txt 都在
       - name: 核对产物齐全

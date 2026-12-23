@@ -166,18 +166,49 @@ jobs:
           set -euo pipefail
           whl="$(cd dist && ls *.whl)"
           sdist="$(cd dist && ls *.tar.gz)"
-          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.meta.outputs.tag }}"
+          tag="${{ steps.meta.outputs.tag }}"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag"
+          guide="https://github.com/${GITHUB_REPOSITORY}/blob/$tag/docs/WINDOWS-BETA-CHECKLIST.md"
+          # 1223 #8：开头先给普通 Windows 用户（三个插件文件 → 放哪 → 启用后下一步）；开发者命令放后面、标明系统。
+          # 含反斜杠的 Windows 路径一律用单引号 echo，免得 bash 吃掉反斜杠
           {
-            echo "link-brain ${{ steps.meta.outputs.version }}（Python 包；Obsidian 插件 link-brain-actions 同版本）。"
+            echo "link-brain ${{ steps.meta.outputs.version }}（Obsidian 插件 link-brain-actions + Python 后端，同一版本）。"
+            echo
+            echo "## 普通用户（Windows）：从这里开始"
+            echo
+            echo "不用装 Python、Git 或 Dataview。"
+            echo
+            echo "1. **选版本**：用 Releases 页里最新的 \`v<版本>\`（本页是 \`$tag\`）。\`reader-v*\` 开头的是读取组件，不用去那里下载。"
+            echo "2. **下载三个文件**：本页下方 Assets 里的 \`main.js\`、\`manifest.json\`、\`styles.css\`。三个必须来自同一个版本。"
+            echo '3. **放到这里**：`<你的库>\.obsidian\plugins\link-brain-actions\`（没有这个文件夹就新建，名字一字不差）。'
+            echo "4. **启用后**：Obsidian → 设置 → 第三方插件，启用 **Link Brain Actions**。设置页顶部「懒人安装」会自动开始装后端，没开始就点「一键装好」；装好后看一眼选项，再点「一键装好 / 跑完」。"
+            echo
+            echo "每一步的说明和排障见本版的 [Windows 安装与排障指南]($guide)。这套装法还在 Beta，如果实际看到的和说明不一样，请提 issue。"
+            echo
+            echo "本页其余附件（\`.whl\`、\`.tar.gz\`、\`requirements.lock\`、\`SHA256SUMS\`）由插件自动下载并核对，不用手动下载；读取组件也是插件自动装。"
+            echo
+            echo "---"
+            echo
+            echo "## 开发者 / 命令行安装"
             echo
             echo "- wheel：\`$whl\`"
             echo "- sdist：\`$sdist\`"
             echo "- requirements.lock：全部依赖钉版本并带 sha256，\`pip install --require-hashes -r requirements.lock\` 后再装 wheel 就是可复现、防篡改的一套"
             echo "- SHA256SUMS：以上三个文件的校验和，\`sha256sum -c SHA256SUMS\`"
             echo
-            echo "装法："
+            echo "需要 Python 3.11+，先把 \`requirements.lock\` 下载到当前目录。"
+            echo
+            echo "Windows（PowerShell；不用激活虚拟环境，免得撞上脚本执行策略）："
+            echo '```powershell'
+            echo 'python -m venv .venv'
+            echo '.venv\Scripts\python.exe -m pip install --require-hashes -r requirements.lock'
+            echo ".venv\\Scripts\\python.exe -m pip install --no-deps $base/$whl"
+            echo '.venv\Scripts\link-brain.exe version'
             echo '```'
-            echo "python -m venv .venv && . .venv/bin/activate   # Windows: .venv\\Scripts\\activate"
+            echo
+            echo "macOS / Linux（bash / zsh）："
+            echo '```bash'
+            echo 'python3 -m venv .venv && . .venv/bin/activate'
             echo "pip install --require-hashes -r requirements.lock"
             echo "pip install --no-deps $base/$whl"
             echo "link-brain version"
