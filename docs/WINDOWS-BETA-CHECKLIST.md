@@ -4,7 +4,7 @@
 
 ## 1. 用 AI 或 PowerShell 安装
 
-可以把 [README 里的安装请求](../README.md#让-ai-帮你安装) 交给能在本机使用终端的 AI。让它在当前 Windows 用户下操作，不要把登录信息或 AI 密钥发到对话里。
+可以把 [README 里的安装请求](../README.zh-CN.md#让-ai-帮你安装) 交给能在本机使用终端的 AI。让它在当前 Windows 用户下操作，不要把登录信息或 AI 密钥发到对话里。
 
 ### 先检查工具
 
