@@ -37,7 +37,8 @@ jobs:
             ver="${GITHUB_REF_NAME#reader-v}"
           fi
           [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "版本号不合法：$ver"; exit 1; }
-          read -r repo sha < <(grep -v '^#' reader/UPSTREAM | grep -v '^\s*$' | head -1)
+          # 1223：UPSTREAM 在仓库里是 CRLF，Linux 上 read 会把行尾 \r 留在 sha 末尾（41 位）被下面拒掉；先只去掉行尾那一个 \r（#5）
+          read -r repo sha < <(sed 's/\r$//' reader/UPSTREAM | grep -v '^#' | grep -v '^\s*$' | head -1)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "reader/UPSTREAM 里的提交不是 40 位 sha：$sha"; exit 1; }
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "tag=reader-v$ver" >> "$GITHUB_OUTPUT"
